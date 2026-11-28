@@ -350,7 +350,8 @@ function epochSeconds(epochMs: number): number {
 }
 
 // an fhubWhenActive value as whole seconds since the epoch: an ISO-8601 date-time (the time part is required),
-// with no offset meaning UTC; undefined for anything else (rollout-strategies.yaml fhubWhenActive.value)
+// with no offset meaning UTC; undefined for anything else
+// (rollout-strategies.yaml algorithm.well_known_attributes.fhubWhenActive.value)
 function isoEpochSeconds(value: unknown): number | undefined {
   if (typeof value !== "string" || !value.toUpperCase().includes("T")) return undefined;
 

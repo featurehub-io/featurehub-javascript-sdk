@@ -51,7 +51,7 @@ describe("fhubWhenActive", () => {
 
   const T9 = "2026-12-01T09:00:00Z";
 
-  // rollout-strategies.yaml algorithm.well_known_attributes.fhubWhenActive.vectors
+  // rollout-strategies.yaml algorithm.well_known_attributes.vectors
   it.each([
     [when(C.GreaterEquals, [T9]), "2026-12-01T08:59:59.999Z", false],
     [when(C.GreaterEquals, [T9]), "2026-12-01T09:00:00.000Z", true],
@@ -108,7 +108,7 @@ describe("fhubWhenActive", () => {
     expect(apply.apply(strategies, "orm", "fv1", context({})).matched).toBe(true);
   });
 
-  // rollout-strategies.yaml algorithm.well_known_attributes.fhubWhenActive.strategy_vectors
+  // rollout-strategies.yaml algorithm.well_known_attributes.strategy_vectors
   describe("combined with other rules", () => {
     const withCountry = {
       id: "s1",
