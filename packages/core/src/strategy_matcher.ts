@@ -1,6 +1,6 @@
 import murmurhash from "murmurhash";
 import { Netmask } from "netmask";
-import compareSemver from "semver-compare";
+import semver from "semver";
 
 import { caToString, type ClientContext, contextValueToString, isoSeconds } from "./client_context";
 import type { FeatureValue } from "./feature_state";
@@ -232,11 +232,9 @@ class NumberMatcher implements StrategyMatcher {
     }
 
     const values = this.numericValues(attr.values);
-    // the text conditionals compare the supplied number's string form with the number values' (so "100.0"
-    // is "100", which STARTS_WITH 1)
-    const text = String(supplied);
-    const texts = values.map((v) => String(v));
 
+    // compared as IEEE-754 doubles (2.50 is 2.5); INCLUDES, EXCLUDES, STARTS_WITH, ENDS_WITH and REGEX never
+    // match a number (rollout-strategies.yaml matchers.NUMBER)
     switch (attr.conditional) {
       case RolloutStrategyAttributeConditional.Equals:
         return values.some((v) => v === supplied);
@@ -250,57 +248,84 @@ class NumberMatcher implements StrategyMatcher {
         return values.some((v) => supplied < v);
       case RolloutStrategyAttributeConditional.LessEquals:
         return values.some((v) => supplied <= v);
-      case RolloutStrategyAttributeConditional.Includes:
-        return texts.some((v) => text.includes(v));
-      case RolloutStrategyAttributeConditional.Excludes:
-        return !texts.some((v) => text.includes(v));
-      case RolloutStrategyAttributeConditional.StartsWith:
-        return texts.some((v) => text.startsWith(v));
-      case RolloutStrategyAttributeConditional.EndsWith:
-        return texts.some((v) => text.endsWith(v));
-      case RolloutStrategyAttributeConditional.Regex:
-        return texts.some((v) => {
-          try {
-            return new RegExp(v).test(text);
-          } catch (_) {
-            return false;
-          }
-        });
       default:
         return false;
     }
   }
 }
 
+// rollout-strategies.yaml matchers.SEMANTIC_VERSION.version: SemVer 2.0.0 with an optional leading "v", where a
+// missing minor or patch is 0; a pre-release or build needs all three parts
+const SEMANTIC_VERSION =
+  /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?)?$/;
+
+/**
+ * A SemVer 2.0.0 version (rollout-strategies.yaml matchers.SEMANTIC_VERSION.version), or undefined for anything
+ * else: "2" and "2.0" are 2.0.0; "1.2.3.4", "01.2.3", " 1.2.3" and "1.2.x" are not versions.
+ */
+export function parseSemanticVersion(text: string): semver.SemVer | undefined {
+  const parts = SEMANTIC_VERSION.exec(text);
+  if (parts === null) {
+    return undefined;
+  }
+
+  const [, major, minor, patch, prerelease, build] = parts;
+  // node-semver (not loose) also rejects numeric pre-release identifiers with leading zeros
+  return (
+    semver.parse(`${major}.${minor ?? 0}.${patch ?? 0}${prerelease ?? ""}${build ?? ""}`) ??
+    undefined
+  );
+}
+
+// a node-semver 7 range with its default options (rollout-strategies.yaml matchers.SEMANTIC_VERSION.range), or
+// undefined if the value is not one
+function parseSemanticRange(text: string): semver.Range | undefined {
+  try {
+    return new semver.Range(text);
+  } catch (_) {
+    return undefined;
+  }
+}
+
 class SemanticVersionMatcher implements StrategyMatcher {
   match(comparedValue: BaseContextAttribute, attr: FeatureRolloutStrategyAttribute): boolean {
-    const vals = stringValues(attr.values);
-    const suppliedValue = comparedValue.toString();
-
-    switch (attr.conditional) {
-      case RolloutStrategyAttributeConditional.Includes:
-      case RolloutStrategyAttributeConditional.Equals:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) === 0) >= 0;
-      case RolloutStrategyAttributeConditional.EndsWith:
-        break;
-      case RolloutStrategyAttributeConditional.StartsWith:
-        break;
-      case RolloutStrategyAttributeConditional.Greater:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) > 0) >= 0;
-      case RolloutStrategyAttributeConditional.GreaterEquals:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) >= 0) >= 0;
-      case RolloutStrategyAttributeConditional.Less:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) < 0) >= 0;
-      case RolloutStrategyAttributeConditional.LessEquals:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) <= 0) >= 0;
-      case RolloutStrategyAttributeConditional.NotEquals:
-      case RolloutStrategyAttributeConditional.Excludes:
-        return vals.findIndex((v) => compareSemver(suppliedValue, v) !== 0) >= 0;
-      case RolloutStrategyAttributeConditional.Regex:
-        break;
+    // a supplied value that is not a version never matches, whatever the conditional
+    const supplied = parseSemanticVersion(comparedValue.toString());
+    if (supplied === undefined) {
+      return false;
     }
 
-    return false;
+    // values that are not versions (or, for INCLUDES and EXCLUDES, ranges) are ignored, as null values are
+    const vals = stringValues(attr.values);
+    const versions = () =>
+      vals.map((v) => parseSemanticVersion(v)).filter((v): v is semver.SemVer => v !== undefined);
+    const ranges = () =>
+      vals.map((v) => parseSemanticRange(v)).filter((r): r is semver.Range => r !== undefined);
+    // SemVer precedence: build metadata is ignored, and a pre-release is lower than its release
+    const compared = (test: (order: number) => boolean) =>
+      versions().some((v) => test(supplied.compare(v)));
+
+    switch (attr.conditional) {
+      case RolloutStrategyAttributeConditional.Equals:
+        return compared((order) => order === 0);
+      case RolloutStrategyAttributeConditional.NotEquals:
+        return !compared((order) => order === 0);
+      case RolloutStrategyAttributeConditional.Greater:
+        return compared((order) => order > 0);
+      case RolloutStrategyAttributeConditional.GreaterEquals:
+        return compared((order) => order >= 0);
+      case RolloutStrategyAttributeConditional.Less:
+        return compared((order) => order < 0);
+      case RolloutStrategyAttributeConditional.LessEquals:
+        return compared((order) => order <= 0);
+      case RolloutStrategyAttributeConditional.Includes:
+        return ranges().some((r) => r.test(supplied));
+      case RolloutStrategyAttributeConditional.Excludes:
+        return !ranges().some((r) => r.test(supplied));
+      default:
+        // STARTS_WITH, ENDS_WITH and REGEX never match a version
+        return false;
+    }
   }
 }
 
@@ -343,66 +368,7 @@ export class MatcherRegistry implements MatcherRepository {
   }
 }
 
-// date-times are compared in whole seconds since the epoch, never below: any fraction of a second is
-// dropped (truncated, not rounded)
-function epochSeconds(epochMs: number): number {
-  return Math.floor(epochMs / 1000);
-}
-
-// an fhubWhenActive value as whole seconds since the epoch: an ISO-8601 date-time (the time part is required),
-// with no offset meaning UTC; undefined for anything else (rollout-strategies.yaml fhubWhenActive.value)
-function isoEpochSeconds(value: unknown): number | undefined {
-  if (typeof value !== "string" || !value.toUpperCase().includes("T")) return undefined;
-
-  const parsed = parseUtcDateTime(value);
-  return parsed === undefined ? undefined : epochSeconds(parsed.getTime());
-}
-
-/**
- * rollout-strategies.yaml algorithm.well_known_attributes.fhubWhenActive: compares the clock (`now`, on the
- * left) with the attribute's date-times using its conditional, in whole seconds since the epoch: `now` is
- * already in seconds (ApplyFeature.clock) and each value's fraction of a second is dropped. The type is
- * ignored; INCLUDES, EXCLUDES, STARTS_WITH, ENDS_WITH and REGEX never match, nor do no valid values.
- */
-export function fhubWhenActiveMatches(attr: FeatureRolloutStrategyAttribute, now: number): boolean {
-  const times = (attr.values ?? [])
-    .map((v) => isoEpochSeconds(v))
-    .filter((t): t is number => t !== undefined);
-
-  if (times.length === 0) {
-    return false;
-  }
-
-  switch (attr.conditional) {
-    case RolloutStrategyAttributeConditional.Equals:
-      return times.some((t) => now === t);
-    case RolloutStrategyAttributeConditional.NotEquals:
-      return times.every((t) => now !== t);
-    case RolloutStrategyAttributeConditional.Greater:
-      return times.some((t) => now > t);
-    case RolloutStrategyAttributeConditional.GreaterEquals:
-      return times.some((t) => now >= t);
-    case RolloutStrategyAttributeConditional.Less:
-      return times.some((t) => now < t);
-    case RolloutStrategyAttributeConditional.LessEquals:
-      return times.some((t) => now <= t);
-    default:
-      // a moment in time cannot be included, excluded, prefixed or pattern-matched
-      return false;
-  }
-}
-
-/** the strategy-only attribute name compared with the clock, never with the context */
-export const FHUB_WHEN_ACTIVE = "fhubwhenactive";
-
 export class ApplyFeature {
-  /**
-   * The clock fhubWhenActive strategies are compared with, in whole seconds since the epoch (FeatureHub
-   * compares date-times to the second, never below). Worked out on every evaluation, never cached. Tests
-   * may replace it.
-   */
-  public static clock: () => number = () => epochSeconds(Date.now());
-
   private readonly _percentageCalculator: PercentageCalculator;
   private readonly _matcherRepository: MatcherRepository;
 
@@ -511,16 +477,6 @@ export class ApplyFeature {
     nowMs?: number,
   ): boolean {
     for (const attr of rsi.attributes || []) {
-      if (attr.fieldName?.toLowerCase() === FHUB_WHEN_ACTIVE) {
-        // the time comes from the clock, never the context, and is ANDed with the other attributes
-        const now = nowMs === undefined ? ApplyFeature.clock() : epochSeconds(nowMs);
-        if (!fhubWhenActiveMatches(attr, now)) {
-          return false;
-        }
-
-        continue;
-      }
-
       let suppliedValues = context.getAttr(attr.fieldName!);
 
       if (

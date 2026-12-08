@@ -230,6 +230,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
             this._byeReceived = true;
           }
 
+          // every ack is ignored, whatever its data, and is never decoded: Edge's heartbeat is an ack whose
+          // data is a JSON string ("❤️"), not an object (featurehub-protocol.yaml featurehub_edge.streaming.heartbeat)
+          if (fName === SSEResultState.Ack) {
+            return;
+          }
+
           const data = JSON.parse((e as any).data);
           if (fName === SSEResultState.Config) {
             this.processConfig(data);

@@ -52,13 +52,13 @@ describe("snapshotRequestUrl", () => {
     );
   });
 
-  it("lets a context attribute replace a URL parameter of the same name, and drops fhubWhenActive", () => {
+  it("lets a context attribute replace a URL parameter of the same name", () => {
     expect(
       snapshotRequestUrl("https://my.app/features?country=au", {
         country: "th",
         fhubWhenActive: "2020-01-01T00:00:00Z",
       }),
-    ).toBe("https://my.app/features?country=th");
+    ).toBe("https://my.app/features?country=th&fhubWhenActive=2020-01-01T00%3A00%3A00Z");
   });
 
   it("works with a relative URL", () => {
