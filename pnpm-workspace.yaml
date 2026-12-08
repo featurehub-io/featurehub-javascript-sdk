@@ -41,6 +41,11 @@ gitChecks: false
 # security fixes with no patched release in the range their dependants ask for
 overrides:
   "glob@>=9.0.0 <14.0.2": "^14.0.2"
+  # Dependabot alerts on development tooling (eslint, typescript-eslint, jsdom, vitest): patched within
+  # their dependants' ranges, but the lockfile keeps the older releases without these
+  "cross-spawn@>=7.0.0 <7.1.1": "^7.1.1"
+  "ws@>=8.0.0 <8.23.0": "^8.23.0"
+  "minimatch@>=11.0.6 <11.0.10": "^11.0.10"
 
 minimumReleaseAgeExclude:
   - glob@10.5.0
