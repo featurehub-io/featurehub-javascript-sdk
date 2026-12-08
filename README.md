@@ -574,6 +574,16 @@ These do not replace your context, merely merge into them.
 If you define a strategy using a custom rule, providing an array will make the SDK compare each value in turn against the rule
 and if _any_ matches, the rule will be considered fulfilled.
 
+How a rule's values are compared depends on its type:
+
+- `semantic-version` values are [SemVer 2.0.0](https://semver.org) versions, compared by SemVer precedence, so
+  pre-releases are understood (`1.2.3-beta` is lower than `1.2.3`) and a missing minor or patch is `0` (`2.0` is
+  `2.0.0`). With _includes_ and _excludes_ the values are [node-semver ranges](https://github.com/npm/node-semver#ranges),
+  such as `^1.2.0`, `~1.4`, `>=1.0.0 <2.0.0` or `1.x || >=3.0.0`. A supplied value that is not a version never matches.
+- `number` values are compared as numbers (`2.50` equals `2.5`); _includes_, _excludes_, _starts with_, _ends with_ and
+  _regex_ never match a number. A supplied value that is not a plain decimal number (`12abc`, `1e3`) never matches.
+- _not equals_ and _excludes_ match only when none of the values do.
+
 You can also use `fhClient.clear()` to empty your context.
 
 In all cases, you need to call `build()` to re-trigger passing of the new attributes to the server for recalculation.
@@ -963,12 +973,12 @@ The handler answers with the features as JSON and an `ETag`, `304 Not Modified` 
 
 For your own handler, `snapshots.featureSnapshot({ context, includeStrategies })` gives `{ snapshot, etag }`.
 `includeStrategies` is the same choice as `serveStrategiesWithoutContext`, and defaults to `false`. A non-empty
-context is always evaluated for. Send the `etag` it returns as the `ETag` header, not one made from the snapshot's
-`sha`: features with time-based rules (`fhubWhenActive`, or a date attribute the context does not supply) get a
-different ETag as the clock passes their times, while their `sha` stays the same. `snapshots.etag(request)` gives
-the ETag without evaluating anything, for an `If-None-Match` check. Read `snapshots.now()` once per request and pass
-it to both as `now`, so the ETag and the body are for the same moment. Value interceptors are never applied to what
-is served.
+context is always evaluated for. Send the `etag` it returns as the `ETag` header. `snapshots.etag(request)` gives
+the ETag without evaluating anything, for an `If-None-Match` check. The ETag changes only when the features or the
+context do, not as time passes: a `DATE` or `DATETIME` strategy attribute that the context does not supply is
+compared with the current time, so its value can change while clients holding the ETag keep the old one until the
+features next change. Pass `now` (milliseconds since the epoch) in the request to evaluate at a fixed time. Value
+interceptors are never applied to what is served.
 
 `featureSnapshot` throws `InvalidContextError` for a context the protocol does not allow (answer `400`), and
 `FeatureSnapshotNotReadyError` before the store has features (answer `503`).

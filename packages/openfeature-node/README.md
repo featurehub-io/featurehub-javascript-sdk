@@ -161,7 +161,7 @@ if (await client.getBooleanValue("checkout-v2", false, context)) {
 | `.userKey("user-123")` | `targetingKey: "user-123"` |
 | `.sessionKey(id)` | `session: id` |
 | `.country(...)`, `.device(...)`, `.platform(...)`, `.version(...)` | `country`, `device`, `platform`, `version`, as the enum's string value (`StrategyAttributeCountryName.NewZealand` is `"new_zealand"`) |
-| `.attributeValue("plan", "enterprise")` | `plan: "enterprise"`; a list of strings, numbers, booleans or dates is fine, a nested object is `INVALID_CONTEXT`. Keys other than the well-known ones keep their case, and `fhubWhenActive` is ignored, as only a strategy may set it |
+| `.attributeValue("plan", "enterprise")` | `plan: "enterprise"`; a list of strings, numbers, booleans or dates is fine, a nested object is `INVALID_CONTEXT`. Keys other than the well-known ones keep their case |
 | a `Date` attribute value | the same `Date` (or a list of them); it is evaluated, and sent to FeatureHub, as UTC to the second |
 | `ctx.isEnabled(key)`, `ctx.getFlag(key)`, `ctx.getBoolean(key)` | `client.getBooleanValue(key, false, context)` |
 | `ctx.getString(key)` | `client.getStringValue(key, default, context)` |

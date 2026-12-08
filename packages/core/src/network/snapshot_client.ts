@@ -48,8 +48,6 @@ const DEFAULT_INTERVAL_MS = 30000;
  */
 export function snapshotRequestUrl(url: string, attributes: ContextRecord | undefined): string {
   const entries = Object.entries(attributes ?? {})
-    // a strategy-only name, never sent (featurehub-protocol.yaml encoding.evaluation_context)
-    .filter(([key]) => key.toLowerCase() !== "fhubwhenactive")
     .map(([key, value]) => {
       const values = (Array.isArray(value) ? value : [value])
         .map((v) => contextValueToString(v))

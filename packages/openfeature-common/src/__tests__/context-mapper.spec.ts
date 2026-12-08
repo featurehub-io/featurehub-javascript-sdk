@@ -52,14 +52,14 @@ describe("context mapping", () => {
     ).toEqual({ Email: "orm@omu.co", sessionKey: "chago", KwongPastry: "mango" });
   });
 
-  it("drops fhubWhenActive, which only a strategy may hold", () => {
+  it("passes fhubWhenActive through unchanged, as an ordinary key", () => {
     expect(
       toContextRecord({
         targetingKey: "orm",
         fhubWhenActive: "2020-01-01T00:00:00Z",
         FHUBWHENACTIVE: "x",
       }),
-    ).toEqual({ userkey: "orm" });
+    ).toEqual({ userkey: "orm", fhubWhenActive: "2020-01-01T00:00:00Z", FHUBWHENACTIVE: "x" });
   });
 
   it("accepts date-times, alone and in lists", () => {

@@ -57,12 +57,12 @@
     "@types/jsdom": "^27.0.0",
     "@types/netmask": "^2.0.5",
     "@types/node": "catalog:node",
-    "@types/semver-compare": "^1.0.3",
+    "@types/semver": "^7.8.0",
+    "@types/sinon": "catalog:sinon",
     "@vitest/coverage-istanbul": "catalog:vitest",
     "featurehub-tsconfig": "workspace:*",
     "jsdom": "^27.1.0",
     "rimraf": "catalog:rimraf",
-    "@types/sinon": "catalog:sinon",
     "sinon": "catalog:sinon",
     "tsup": "catalog:tsup",
     "typescript": "catalog:typescript",
@@ -72,7 +72,7 @@
   "dependencies": {
     "murmurhash": "^2.0.1",
     "netmask": "^2.0.2",
-    "semver-compare": "^1.0.0"
+    "semver": "^7.8.6"
   },
   "engines": {
     "node": ">=20.0.0"

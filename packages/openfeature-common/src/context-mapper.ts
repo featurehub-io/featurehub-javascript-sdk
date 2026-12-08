@@ -4,7 +4,10 @@ import {
   StrategyAttributeWellKnownNames,
 } from "featurehub-javascript-core-sdk";
 
-/** the strategy-only attribute, compared case-insensitively */
+/**
+ * fhubWhenActive is withdrawn (featurehub-protocol.yaml 1.3.0): the Edge API still lists it as a well-known
+ * name, but a context key of that name is an ordinary one, passed through unchanged
+ */
 const FHUB_WHEN_ACTIVE = StrategyAttributeWellKnownNames.FhubWhenActive.toLowerCase();
 
 export type { ContextAttribute } from "featurehub-javascript-core-sdk";
@@ -19,7 +22,7 @@ export interface MappedContext {
 /**
  * The well-known attribute keys, recognised case-insensitively and written lowercase: exactly the Edge API's
  * StrategyAttributeWellKnownNames (featurehub-protocol.yaml encoding.evaluation_context), less the user key,
- * which targetingKey supplies, and fhubWhenActive, which is a strategy attribute and never a context key.
+ * which targetingKey supplies, and fhubWhenActive, which is an ordinary key.
  */
 const WELL_KNOWN_KEYS = new Set(
   Object.values(StrategyAttributeWellKnownNames)
@@ -79,7 +82,6 @@ function isAllowedList(v: unknown): v is Array<ContextValue> {
  * - `targetingKey` (or `userkey`) maps to FeatureHub's `userkey`.
  * - The well-known keys (`device`, `country`, `platform`, `session`, `version`) are recognised
  *   case-insensitively and written lowercase.
- * - `fhubWhenActive` is dropped: it is a strategy attribute, never supplied by the application.
  * - Everything else passes through as a custom attribute, its case preserved.
  * - Values are strings, numbers, booleans or date-times (a `Date`), or lists of those; null values are
  *   skipped. A date-time is sent to FeatureHub as UTC ISO-8601 to the second.
@@ -98,8 +100,6 @@ export function mapEvaluationContext(context: EvaluationContext | undefined): Ma
       const lower = key.toLowerCase();
       if (lower === "targetingkey" || lower === "userkey") {
         userkey = String(value);
-      } else if (lower === FHUB_WHEN_ACTIVE) {
-        continue;
       } else if (isValue(value) || isAllowedList(value)) {
         attributes[WELL_KNOWN_KEYS.has(lower) ? lower : key] = value as ContextAttribute;
       } else {
