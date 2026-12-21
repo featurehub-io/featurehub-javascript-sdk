@@ -22,7 +22,7 @@ function flushAsync(): Promise<void> {
 function computeSha(features: FeatureState[]): string {
   const input = features
     .slice()
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((f) => `${f.id}:${f.version ?? 0}`)
     .join("|");
   return createHash("sha256").update(input).digest("hex");
@@ -54,6 +54,10 @@ class FakeRedis {
 
   async connect(): Promise<void> {
     this.isOpen = true;
+  }
+
+  async close(): Promise<void> {
+    this.isOpen = false;
   }
 
   async get(key: string): Promise<string | null> {
@@ -218,9 +222,20 @@ describe("RedisSessionStore", () => {
       errSpy.mockRestore();
     });
 
-    it("allows init with empty API keys regardless of clientEvaluated", async () => {
-      const { store } = makeStore(redis, repo, { clientEval: false, apiKeys: [] });
+    it("refuses to init without an API key, which names the keys", async () => {
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { store } = makeStore(redis, repo, { apiKeys: [] });
       const regSpy = vi.spyOn(repo, "registerRawUpdateFeatureListener");
+      await store.init();
+      expect(regSpy).not.toHaveBeenCalled();
+      expect(redis.isOpen).toBe(false);
+      errSpy.mockRestore();
+    });
+
+    it("only attaches once, however often it is called", async () => {
+      const { store } = makeStore(redis, repo);
+      const regSpy = vi.spyOn(repo, "registerRawUpdateFeatureListener");
+      await Promise.all([store.init(), store.init()]);
       await store.init();
       expect(regSpy).toHaveBeenCalledOnce();
       store.close();
@@ -498,26 +513,6 @@ describe("RedisSessionStore", () => {
       errSpy.mockRestore();
       store.close();
     });
-
-    it("skips the features read inside _storeFeatures when currentSha matches _lastSha", async () => {
-      // Seed Redis and init so _lastSha is set
-      const seedFeatures = [feat({ id: "f1", version: 1 })];
-      seedRedis(redis, seedFeatures);
-
-      const { store } = makeStore(redis, repo);
-      await store.init(); // _lastSha = sha([f1v1])
-
-      // Redis sha still matches _lastSha (no external writer)
-      const getSpy = vi.spyOn(redis, "get");
-      store.processUpdates([feat({ id: "f1", version: 2 })], "polling");
-      await flushAsync();
-
-      // The features key should be read once by _handleProcessUpdates for the version check,
-      // but NOT a second time inside _storeFeatures (because currentSha === _lastSha)
-      const featureKeyReads = getSpy.mock.calls.filter((c) => c[0] === `featurehub_${ENV_ID}`);
-      expect(featureKeyReads).toHaveLength(1);
-      store.close();
-    });
   });
 
   // ── refresh timer ───────────────────────────────────────────────────────────
@@ -575,6 +570,130 @@ describe("RedisSessionStore", () => {
       store.close();
       expect(store.connected).toBe(false);
     });
+
+    it("disconnects from Redis once what it was given is written", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      store.processUpdates([feat()], "polling");
+      store.close();
+      store.close();
+      await flushAsync();
+      expect(redis.store.has(`featurehub_${ENV_ID}`)).toBe(true);
+      expect(redis.isOpen).toBe(false);
+    });
+
+    it("stops following the repository", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      store.close();
+      repo.notify(SSEResultState.Features, [feat()], "polling");
+      await flushAsync();
+      expect(redis.store.size).toBe(0);
+    });
+
+    it("disconnects if it is closed while connecting", async () => {
+      const { store } = makeStore(redis, repo);
+      const regSpy = vi.spyOn(repo, "registerRawUpdateFeatureListener");
+      const init = store.init();
+      store.close();
+      await init;
+      expect(redis.isOpen).toBe(false);
+      expect(regSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // feature-store.yaml redis_store.on_update and write: removals reach Redis
+  describe("removals", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    const fiona = feat({ id: "fiona", key: "fiona" });
+
+    const storedIds = () =>
+      (JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[])
+        .map((f) => f.id)
+        .sort();
+
+    it("removes features a full set leaves out, though nothing in it is newer", async () => {
+      seedRedis(redis, [ling, orm]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      store.processUpdates([ling], "polling");
+      await flushAsync();
+
+      expect(storedIds()).toEqual(["ling"]);
+      expect(redis.store.get(`featurehub_${ENV_ID}_sha`)).toBe(computeSha([ling]));
+      store.close();
+    });
+
+    it("keeps a feature another process has added since", async () => {
+      seedRedis(redis, [ling, orm]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      seedRedis(redis, [ling, orm, fiona]);
+
+      store.processUpdates([ling], "polling");
+      await flushAsync();
+
+      expect(storedIds()).toEqual(["fiona", "ling"]);
+      store.close();
+    });
+
+    it("deletes a feature even if another process wrote first", async () => {
+      seedRedis(redis, [ling, orm]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      seedRedis(redis, [ling, orm, fiona]);
+
+      store.deleteFeature(orm, "streaming");
+      await flushAsync();
+
+      expect(storedIds()).toEqual(["fiona", "ling"]);
+      store.close();
+    });
+
+    it("keeps a feature made again with the same key", async () => {
+      const again = feat({ id: "orm-again", key: "orm" });
+      seedRedis(redis, [ling, again]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      store.deleteFeature(orm, "streaming");
+      await flushAsync();
+      expect(storedIds()).toEqual(["ling", "orm-again"]);
+
+      // with no id there is only the key to go by
+      store.deleteFeature({ key: "orm" } as FeatureState, "streaming");
+      await flushAsync();
+      expect(storedIds()).toEqual(["ling"]);
+      store.close();
+    });
+
+    it("applies updates in order, one at a time", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      store.processUpdates([ling], "streaming");
+      store.processUpdate(orm, "streaming");
+      store.processUpdate(fiona, "streaming");
+      store.deleteFeature(ling, "streaming");
+      await flushAsync();
+
+      expect(storedIds()).toEqual(["fiona", "orm"]);
+      store.close();
+    });
+  });
+
+  // featurehub-protocol.yaml encoding.sha: ordered by code unit, not by locale
+  it("sorts ids by code unit for the sha", async () => {
+    const { store } = makeStore(redis, repo);
+    await store.init();
+    store.processUpdates([feat({ id: "a", key: "a" }), feat({ id: "B", key: "b" })], "polling");
+    await flushAsync();
+    expect(redis.store.get(`featurehub_${ENV_ID}_sha`)).toBe(
+      createHash("sha256").update("B:1|a:1").digest("hex"),
+    );
+    store.close();
   });
 
   // ── custom prefix ────────────────────────────────────────────────────────────

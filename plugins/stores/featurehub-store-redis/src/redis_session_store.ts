@@ -44,6 +44,7 @@ interface RedisLike {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<unknown>;
   connect(): Promise<unknown>;
+  close(): Promise<unknown>;
   isOpen: boolean;
 }
 
@@ -70,7 +71,16 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private readonly _refreshTimeout: number;
   private _timer: ReturnType<typeof setInterval> | undefined;
   private _lastSha: string | undefined;
+  // the features last read from Redis or written there: what the features missing from a full set are judged against
+  private _lastFeatures: FeatureState[] = [];
   private _active = false;
+  private _closed = false;
+  private _init: Promise<void> | undefined;
+  // kept, as the config refuses to give it out once closed
+  private _repository: InternalFeatureRepository | undefined;
+  private _listener: number | undefined;
+  // every Redis operation, run one at a time and in order
+  private _queue: Promise<void> = Promise.resolve();
 
   protected constructor(config: FeatureHubConfig, options?: Partial<RedisSessionStoreOptions>) {
     this._config = config;
@@ -93,10 +103,11 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── SHA256 ───────────────────────────────────────────────────────────────
 
   private _computeSha(features: FeatureState[]): string {
+    // ordered by code unit: every SDK has to compute the same sha, whatever its locale
     const input = features
       .slice()
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map((f) => `${f.id}:${f.version ?? 0}`)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((f) => `${f.id}:${Math.trunc(f.version ?? 0)}`)
       .join("|");
     return createHash("sha256").update(input).digest("hex");
   }
@@ -110,27 +121,28 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return null;
     }
     try {
-      return JSON.parse(raw) as FeatureState[];
+      const features = JSON.parse(raw);
+      return Array.isArray(features) ? (features as FeatureState[]) : null;
     } catch {
       return null;
     }
   }
 
-  // ── version comparison ───────────────────────────────────────────────────
+  // ── merging ──────────────────────────────────────────────────────────────
 
-  private _anyIncomingIsNewer(incoming: FeatureState[], existing: FeatureState[]): boolean {
-    const existingMap = new Map(existing.map((f) => [f.id, f.version ?? 0]));
-    return incoming.some(
-      (f) => (f.version ?? 0) > (existingMap.has(f.id) ? existingMap.get(f.id)! : -1),
-    );
-  }
-
-  /** Returns a new array keeping the higher-versioned copy of each feature by id. */
-  private _mergeFeatures(incoming: FeatureState[], existing: FeatureState[]): FeatureState[] {
-    const merged = new Map(existing.map((f) => [f.id, f]));
+  /**
+   * What Redis holds without the removed ids, then each incoming feature that is newer than the copy there, or not
+   * there. A feature only in Redis was written by another process, and is kept.
+   */
+  private _mergeFeatures(
+    incoming: FeatureState[],
+    existing: FeatureState[],
+    removed: Set<string>,
+  ): FeatureState[] {
+    const merged = new Map(existing.filter((f) => !removed.has(f.id)).map((f) => [f.id, f]));
     for (const f of incoming) {
-      const storedVersion = merged.get(f.id)?.version ?? -1;
-      if ((f.version ?? 0) > storedVersion) {
+      const held = merged.get(f.id);
+      if (held === undefined || (f.version ?? -1) > (held.version ?? -1)) {
         merged.set(f.id, f);
       }
     }
@@ -143,73 +155,66 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   // ── write helper (optimistic locking for single-node, plain write for cluster) ──
 
-  private async _storeFeatures(features: FeatureState[]): Promise<void> {
-    const newSha = this._computeSha(features);
-    const encoded = JSON.stringify(features);
-
-    if (this._isCluster) {
-      await this._client.set(this._shaKey(), newSha);
-      await this._client.set(this._featuresKey(), encoded);
-      this._lastSha = newSha;
-      return;
-    }
-
-    const singleNode = this._client as unknown as RedisSingleNodeLike;
-    let featuresToWrite = features;
-    let shaToWrite = newSha;
-    let encodedToWrite = encoded;
-
-    fhLog.trace(`[featurehubsdk] writing ${features.length} features to redis`);
+  /** Merges the incoming features into what Redis holds, without the features whose ids are in removed. */
+  private async _storeFeatures(
+    incoming: FeatureState[],
+    removed: Set<string> = new Set(),
+  ): Promise<void> {
+    const singleNode = this._isCluster ? undefined : (this._client as RedisSingleNodeLike);
 
     for (let attempt = 0; attempt < this._retryCount; attempt++) {
       try {
-        await singleNode.watch(this._shaKey());
+        await singleNode?.watch(this._shaKey());
 
         const currentSha = await this._client.get(this._shaKey());
+        const existing = currentSha === null ? null : await this._readFeaturesFromRedis();
+        const features =
+          existing === null ? incoming : this._mergeFeatures(incoming, existing, removed);
+        const sha = this._computeSha(features);
 
-        if (currentSha === shaToWrite) {
-          await singleNode.unwatch();
-          this._lastSha = shaToWrite;
-          return;
-        }
+        if (currentSha === sha) {
+          await singleNode?.unwatch();
+        } else {
+          const encoded = JSON.stringify(features);
+          fhLog.trace(`[featurehubsdk] writing ${features.length} features to redis`);
 
-        if (currentSha !== null && currentSha !== this._lastSha) {
-          // Another writer has updated Redis since our last write — check versions
-          const redisFeatures = await this._readFeaturesFromRedis();
-          if (redisFeatures !== null) {
-            if (!this._anyIncomingIsNewer(featuresToWrite, redisFeatures)) {
-              await singleNode.unwatch();
-              return; // our data is entirely stale, abort
-            }
-            featuresToWrite = this._mergeFeatures(featuresToWrite, redisFeatures);
-            shaToWrite = this._computeSha(featuresToWrite);
-            encodedToWrite = JSON.stringify(featuresToWrite);
+          if (singleNode) {
+            const result = await singleNode
+              .multi()
+              .set(this._shaKey(), sha)
+              .set(this._featuresKey(), encoded)
+              .exec();
+            // null: another process wrote since the WATCH, as with a WatchError
+            if (result === null) throw new WatchError();
+          } else {
+            // the sha last, so a process that sees it change finds the features it is for
+            await this._client.set(this._featuresKey(), encoded);
+            await this._client.set(this._shaKey(), sha);
           }
         }
 
-        const result = await singleNode
-          .multi()
-          .set(this._shaKey(), shaToWrite)
-          .set(this._featuresKey(), encodedToWrite)
-          .exec();
-
-        if (result !== null) {
-          this._lastSha = shaToWrite;
-          return;
-        }
-        // null result = WATCH invalidated (treat same as WatchError)
+        this._lastSha = sha;
+        this._lastFeatures = features;
+        return;
       } catch (e) {
         if (!(e instanceof WatchError)) {
           fhLog.error("RedisSessionStore: unexpected write error", e);
           return;
         }
-        // WatchError — retry after backoff
       }
 
       await this._sleep(this._backoffTimeout);
     }
 
     fhLog.error("RedisSessionStore: exhausted write retries — giving up");
+  }
+
+  /** Runs an operation after those before it have finished, whether or not they failed. */
+  private _enqueue(what: string, operation: () => Promise<void>): Promise<void> {
+    this._queue = this._queue
+      .then(operation)
+      .catch((e) => fhLog.error(`RedisSessionStore: ${what} error`, e));
+    return this._queue;
   }
 
   // ── startup load and periodic refresh ───────────────────────────────────
@@ -220,11 +225,8 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return;
     }
 
-    (this._config.repository() as InternalFeatureRepository).notify(
-      SSEResultState.Features,
-      features,
-      REDIS_STORE_SOURCE,
-    );
+    this._lastFeatures = features;
+    this._repository?.notify(SSEResultState.Features, features, REDIS_STORE_SOURCE);
   }
 
   private async _refreshFromRedis(): Promise<void> {
@@ -237,50 +239,48 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── async handlers for RawUpdateFeatureListener callbacks ───────────────
 
   private async _handleProcessUpdates(features: FeatureState[]): Promise<void> {
-    const newSha = this._computeSha(features);
-    const redisSha = await this._client.get(this._shaKey());
-
-    if (newSha === redisSha) return;
-
-    if (redisSha !== null) {
-      const redisFeatures = await this._readFeaturesFromRedis();
-      if (redisFeatures !== null && !this._anyIncomingIsNewer(features, redisFeatures)) {
-        return;
-      }
-    }
-
-    await this._storeFeatures(features);
-  }
-
-  private async _handleProcessUpdate(feature: FeatureState): Promise<void> {
-    const redisFeatures = await this._readFeaturesFromRedis();
-    if (redisFeatures !== null) {
-      const existing = redisFeatures.find((f) => f.id === feature.id);
-      if (existing && (existing.version ?? 0) >= (feature.version ?? 0)) {
-        return; // Redis already has same or newer version
-      }
-    }
-    const base = redisFeatures ?? [];
-    const updated = base.filter((f) => f.id !== feature.id).concat(feature);
-    await this._storeFeatures(updated);
+    // features this process last saw in Redis, which FeatureHub no longer has. One another process has added since is
+    // not among them, so it is kept
+    const ids = new Set(features.map((f) => f.id));
+    const missing = this._lastFeatures.map((f) => f.id).filter((id) => !ids.has(id));
+    await this._storeFeatures(features, new Set(missing));
   }
 
   private async _handleDeleteFeature(feature: FeatureState): Promise<void> {
-    const redisFeatures = await this._readFeaturesFromRedis();
-    if (!redisFeatures) return;
-    if (!redisFeatures.some((f) => f.id === feature.id)) return;
-    await this._storeFeatures(redisFeatures.filter((f) => f.id !== feature.id));
+    // by id if there is one: a feature made again with the same key has a new id, and is kept
+    const removed = ((await this._readFeaturesFromRedis()) ?? [])
+      .filter((f) => (feature.id ? f.id === feature.id : f.key === feature.key))
+      .map((f) => f.id);
+    if (removed.length > 0) {
+      await this._storeFeatures([], new Set(removed));
+    }
   }
 
   // ── public API ────────────────────────────────────────────────────────────
 
   /**
    * Connect to Redis, rehydrate the repository from any stored state, and start the
-   * refresh timer. Must be awaited before the store is operational.
+   * refresh timer. Must be awaited before the store is operational. Calling it again does nothing more, unless it
+   * failed.
    */
-  async init(): Promise<void> {
-    const keys = this._config.getApiKeys();
-    if (keys.length > 0 && !this._config.clientEvaluated()) {
+  init(): Promise<void> {
+    this._init ??= this._attach().catch((e) => {
+      this._init = undefined;
+      throw e;
+    });
+    return this._init;
+  }
+
+  private async _attach(): Promise<void> {
+    if (this._config.getApiKeys().length === 0) {
+      fhLog.error(
+        "RedisSessionStore: refusing to initialise — there is no API key, and the keys in Redis are named by its " +
+          "environment.",
+      );
+      return;
+    }
+
+    if (!this._config.clientEvaluated()) {
       fhLog.error(
         "RedisSessionStore: refusing to initialise — config uses server-evaluated API keys. " +
           "Sharing feature state in Redis across server-evaluated contexts can produce " +
@@ -289,38 +289,68 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return;
     }
 
+    const repository = this._config.repository() as InternalFeatureRepository;
+
     if (!this._client.isOpen) {
       fhLog.trace("connecting to redis");
       await this._client.connect();
       fhLog.trace("connected to redis");
     }
 
-    this._config.repository().registerRawUpdateFeatureListener(this);
-
-    this._lastSha = (await this._client.get(this._shaKey())) ?? undefined;
-    if (this._lastSha !== undefined) {
-      await this._loadFromRedis();
+    if (this._closed) {
+      // while it was connecting, when there was nothing to disconnect
+      await this._disconnect();
+      return;
     }
 
-    this._timer = setInterval(() => {
-      this._refreshFromRedis().catch((e) =>
-        fhLog.error("RedisSessionStore: refresh timer error", e),
-      );
-    }, this._refreshTimeout * 1000);
+    this._repository = repository;
+    this._listener = repository.registerRawUpdateFeatureListener(this);
+
+    // queued, so that it comes before any update that arrives meanwhile
+    await this._enqueue("initial load", async () => {
+      this._lastSha = (await this._client.get(this._shaKey())) ?? undefined;
+      if (this._lastSha !== undefined) {
+        await this._loadFromRedis();
+      }
+    });
+
+    if (this._closed) return;
+
+    this._timer = setInterval(
+      () => void this._enqueue("refresh timer", () => this._refreshFromRedis()),
+      this._refreshTimeout * 1000,
+    );
 
     this._active = true;
+  }
+
+  private async _disconnect(): Promise<void> {
+    if (this._client.isOpen) {
+      await this._client.close();
+    }
   }
 
   get connected(): boolean {
     return this._active && this._client.isOpen;
   }
 
+  /**
+   * Stop following the repository, and disconnect from Redis once the updates already received are written. A closed
+   * store cannot be used again.
+   */
   close(): void {
+    if (this._closed) return;
+    this._closed = true;
     this._active = false;
+    if (this._listener !== undefined) {
+      this._repository?.removeRawUpdateFeatureListener(this._listener);
+      this._listener = undefined;
+    }
     if (this._timer !== undefined) {
       clearInterval(this._timer);
       this._timer = undefined;
     }
+    void this._enqueue("close", () => this._disconnect());
   }
 
   configChanged(): void {
@@ -330,24 +360,21 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── RawUpdateFeatureListener ─────────────────────────────────────────────
 
   processUpdates(features: FeatureState[], source: string): void {
-    if (source === REDIS_STORE_SOURCE) return;
-    this._handleProcessUpdates(features).catch((e) =>
-      fhLog.error("RedisSessionStore: processUpdates error", e),
-    );
+    this._follow("processUpdates", source, () => this._handleProcessUpdates(features));
   }
 
   processUpdate(feature: FeatureState, source: string): void {
-    if (source === REDIS_STORE_SOURCE) return;
-    this._handleProcessUpdate(feature).catch((e) =>
-      fhLog.error("RedisSessionStore: processUpdate error", e),
-    );
+    this._follow("processUpdate", source, () => this._storeFeatures([feature]));
   }
 
   deleteFeature(feature: FeatureState, source: string): void {
-    if (source === REDIS_STORE_SOURCE) return;
-    this._handleDeleteFeature(feature).catch((e) =>
-      fhLog.error("RedisSessionStore: deleteFeature error", e),
-    );
+    this._follow("deleteFeature", source, () => this._handleDeleteFeature(feature));
+  }
+
+  private _follow(what: string, source: string, operation: () => Promise<void>): void {
+    // its own features would otherwise be written straight back
+    if (source === REDIS_STORE_SOURCE || this._closed) return;
+    void this._enqueue(what, operation);
   }
 }
 
@@ -381,7 +408,7 @@ export class RedisSessionStoreClient extends RedisSessionStoreBase {
   }
 }
 
-/** Connect to a Redis Cluster. WATCH/MULTI are skipped; writes are non-atomic sequential SETs. */
+/** Connect to a Redis Cluster. WATCH/MULTI are skipped; writes are non-atomic: a GET, then sequential SETs. */
 export class RedisSessionStoreCluster extends RedisSessionStoreBase {
   constructor(
     clusterOptions: RedisClusterOptions,

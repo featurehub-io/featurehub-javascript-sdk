@@ -75,8 +75,8 @@ const store = new RedisSessionStoreCluster(
 await store.init();
 ```
 
-Call `store.close()` during graceful shutdown to stop the refresh timer and deregister the
-listener.
+Call `store.close()` during graceful shutdown. It stops the refresh timer, deregisters the listener, and
+disconnects from Redis once the updates already received are written. A closed store cannot be used again.
 
 ---
 
@@ -113,7 +113,7 @@ await store.init()   ← connects to Redis, loads cached state into repository,
         │
   [application runs]
         │
-store.close()        ← stops refresh timer, deregisters feature listener
+store.close()        ← stops refresh timer, deregisters feature listener, disconnects from Redis
 ```
 
 `store.connected` returns `true` while the store is initialised and the Redis client reports
@@ -138,14 +138,20 @@ state and the local repository is reloaded from Redis.
 For single-node Redis (`RedisSessionStoreUrl` and `RedisSessionStoreClient`), writes use
 `WATCH` / `MULTI` / `EXEC` to prevent lost updates when multiple instances write concurrently.
 If the `WATCH` is invalidated by a competing write, the store backs off and retries (up to 10
-times by default). Before each retry it re-reads Redis and merges by keeping the higher-versioned
-copy of each feature, so no update from any instance is silently dropped.
+times by default). Each attempt reads Redis and merges by keeping the higher-versioned copy of each
+feature, so no update from any instance is silently dropped.
+
+Features deleted from FeatureHub are removed from Redis. That includes any deleted while no instance was
+running: when FeatureHub sends its complete set, the features this instance last saw in Redis that are not
+in it are removed. A feature another instance has added since is kept.
 
 For Redis Cluster (`RedisSessionStoreCluster`), `WATCH` and transactions are not available
-across cluster slots, so the store falls back to sequential `SET` calls without optimistic
+across cluster slots, so the store reads, merges and falls back to sequential `SET` calls without optimistic
 locking.
 
-### Server-evaluated keys
+### API keys
+
+The store refuses to initialise without an API key, as the Redis keys are named by its environment.
 
 The store refuses to initialise when the FeatureHub config uses **server-evaluated** API keys
 (keys without a `*`). Because server-evaluated feature state is computed per-context on the
