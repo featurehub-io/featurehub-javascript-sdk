@@ -87,8 +87,8 @@ All three classes accept an optional `RedisSessionStoreOptions` object as their 
 | Option             | Type | Default        | Description |
 |--------------------|------|----------------|-------------|
 | `prefix`           | `string` | `"featurehub"` | Prefix for all Redis keys written by this store. Change this if multiple environments or applications share the same Redis instance. |
-| `backoffTimeout`   | `number` | `500`          | Milliseconds to wait between write retries when a `WATCH` conflict is detected (single-node only). |
-| `retryUpdateCount` | `number` | `10`           | Maximum number of write attempts before giving up on a conflicted write. |
+| `backoffTimeout`   | `number` | `500`          | Milliseconds to wait before retrying a write that conflicted with another process's, or that was interrupted by losing the connection. |
+| `retryUpdateCount` | `number` | `10`           | Maximum number of write attempts before giving up on it. |
 | `refreshTimeout`   | `number` | `300`          | How often (in seconds) the store polls Redis for changes made by other instances. |
 |`delayInit` | `boolean| `false`        | Whether to delay calling `init()` or do it in the constructor in  the background| 
 
@@ -117,7 +117,14 @@ store.close()        ← stops refresh timer, deregisters feature listener, disc
 ```
 
 `store.connected` returns `true` while the store is initialised and the Redis client reports
-the connection as open.
+the connection as ready, so it is `false` while the client is reconnecting.
+
+### Losing the connection
+
+`init()` fails if Redis cannot be reached. After that, if the connection drops, the store logs the error and
+the Redis client reconnects. Updates received meanwhile are written once it has, and if Redis comes back
+without the features, the store writes them again. If the store is closed while the connection is down, it
+disconnects at once, and updates that are waiting are not written.
 
 ---
 

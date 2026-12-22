@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 
 import {
   ClientFeatureRepository,
@@ -46,9 +47,13 @@ interface FakeMulti {
   exec(): Promise<Array<unknown> | null>;
 }
 
-class FakeRedis {
+class FakeRedis extends EventEmitter {
   store: Map<string, string> = new Map();
   isOpen = false;
+  /** The connection has dropped, and the client is trying to reconnect. */
+  down = false;
+  /** Fail this many reads, as the client does those in flight when the connection drops. */
+  readFailTimes = 0;
   /** Throw WatchError from exec() this many times before succeeding. */
   watchFailTimes = 0;
 
@@ -56,11 +61,23 @@ class FakeRedis {
     this.isOpen = true;
   }
 
+  get isReady(): boolean {
+    return this.isOpen && !this.down;
+  }
+
   async close(): Promise<void> {
     this.isOpen = false;
   }
 
+  destroy(): void {
+    this.isOpen = false;
+  }
+
   async get(key: string): Promise<string | null> {
+    if (this.readFailTimes > 0) {
+      this.readFailTimes--;
+      throw new Error("read ECONNRESET");
+    }
     return this.store.get(key) ?? null;
   }
 
@@ -599,6 +616,137 @@ describe("RedisSessionStore", () => {
       await init;
       expect(redis.isOpen).toBe(false);
       expect(regSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("losing the connection", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    let errSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => errSpy.mockRestore());
+
+    it("logs the error, and is not connected until the client reconnects", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      redis.down = true;
+      // an EventEmitter throws an error nothing listens for, which ends the process
+      expect(() => redis.emit("error", new Error("Socket closed unexpectedly"))).not.toThrow();
+      expect(errSpy).toHaveBeenCalled();
+      expect(store.connected).toBe(false);
+
+      redis.down = false;
+      redis.emit("ready");
+      expect(store.connected).toBe(true);
+      store.close();
+    });
+
+    it("writes the features again if Redis comes back without them", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      store.processUpdates([ling, orm], "polling");
+      await flushAsync();
+
+      redis.store.clear();
+      redis.emit("ready");
+      await flushAsync();
+
+      expect(JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!)).toEqual([ling, orm]);
+      expect(redis.store.get(`featurehub_${ENV_ID}_sha`)).toBe(computeSha([ling, orm]));
+      store.close();
+    });
+
+    it("keeps the other features when an update or deletion is the first to find Redis empty", async () => {
+      seedRedis(redis, [ling, orm]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      // sent while the connection was down, so they come before the refresh
+      redis.store.clear();
+      store.processUpdate(feat({ id: "fiona", key: "fiona" }), "streaming");
+      redis.emit("ready");
+      await flushAsync();
+      const ids = () =>
+        (JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[]).map((f) => f.id);
+      expect(ids()).toEqual(["ling", "orm", "fiona"]);
+
+      redis.store.clear();
+      store.deleteFeature(ling, "streaming");
+      redis.emit("ready");
+      await flushAsync();
+      expect(ids()).toEqual(["orm", "fiona"]);
+      store.close();
+    });
+
+    it("writes nothing on reconnecting if it has had no features", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      redis.emit("ready");
+      await flushAsync();
+      expect(redis.store.size).toBe(0);
+      store.close();
+    });
+
+    it("loads what another process wrote meanwhile", async () => {
+      seedRedis(redis, [ling]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      const notifySpy = vi.spyOn(repo, "notify");
+
+      seedRedis(redis, [ling, orm]);
+      redis.emit("ready");
+      await flushAsync();
+
+      expect(notifySpy).toHaveBeenCalledWith(SSEResultState.Features, [ling, orm], "redis-store");
+      store.close();
+    });
+
+    it("retries an update or a deletion that was interrupted", async () => {
+      vi.useFakeTimers();
+      seedRedis(redis, [ling]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      redis.readFailTimes = 1;
+      store.processUpdate(orm, "streaming");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!)).toEqual([ling, orm]);
+
+      redis.readFailTimes = 1;
+      store.deleteFeature(ling, "streaming");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!)).toEqual([orm]);
+      store.close();
+    });
+
+    it("does not wait to reconnect when it is closed", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      const closeSpy = vi.spyOn(redis, "close");
+      redis.down = true;
+      store.close();
+      expect(redis.isOpen).toBe(false);
+      await flushAsync();
+      expect(closeSpy).not.toHaveBeenCalled();
+    });
+
+    it("can be initialised again after failing to connect", async () => {
+      const { store } = makeStore(redis, repo);
+      vi.spyOn(redis, "connect").mockImplementationOnce(async () => {
+        // the client is left open when the first connection fails
+        redis.isOpen = true;
+        throw new Error("connect ECONNREFUSED");
+      });
+      await expect(store.init()).rejects.toThrow("ECONNREFUSED");
+      expect(redis.isOpen).toBe(false);
+
+      await store.init();
+      expect(store.connected).toBe(true);
+      store.close();
     });
   });
 
