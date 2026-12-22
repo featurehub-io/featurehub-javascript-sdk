@@ -78,6 +78,36 @@ await store.init();
 Call `store.close()` during graceful shutdown. It stops the refresh timer, deregisters the listener, and
 disconnects from Redis once the updates already received are written. A closed store cannot be used again.
 
+### Read-only: features from Redis alone
+
+A process can get its features from Redis without connecting to FeatureHub at all: one that is short-lived or one of
+many, that is not allowed to reach FeatureHub, or whose Redis user may only read. Create the config with
+`EdgeFeatureHubConfig.readOnly`, and then the store as usual:
+
+```typescript
+import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
+import { RedisSessionStoreUrl } from "featurehub-store-redis";
+
+const fhConfig = EdgeFeatureHubConfig.readOnly("<client-evaluated API key>");
+new RedisSessionStoreUrl("redis://localhost:6379", fhConfig, { refreshTimeout: 5 });
+
+await fhConfig.waitForReady();
+```
+
+**Something else has to keep Redis up to date**: at least one process connected to FeatureHub with a store that is not
+read-only, for the same environment, `prefix` and Redis. It can use any FeatureHub SDK that has a Redis store.
+
+- The API key must be client-evaluated (contain a `*`). It names the environment, and is sent nowhere. Without one in
+  code, `FEATUREHUB_CLIENT_API_KEY` is used. `FEATUREHUB_EDGE_URL`, `FEATUREHUB_SERVER_API_KEY` and the connection mode
+  are not.
+- Redis is checked for changes every `refreshTimeout` seconds, **5 by default** here. That is how long a change takes to
+  arrive.
+- It only ever reads. A Redis user allowed `+get +mget`, and what connecting needs (`+hello`), is enough.
+- If Redis is empty or cannot be reached at the start, `init()` does not fail: the store keeps trying, and the config
+  becomes ready once there are features. If that happens later, or Redis loses the features, those already loaded stay.
+- Closing the config closes the store.
+- If you also use a local YAML store, Redis's features replace its features, whichever you create first.
+
 ---
 
 ## Options
@@ -89,7 +119,7 @@ All three classes accept an optional `RedisSessionStoreOptions` object as their 
 | `prefix`           | `string` | `"featurehub"` | Prefix for all Redis keys written by this store. Change this if multiple environments or applications share the same Redis instance.   |
 | `backoffTimeout`   | `number` | `500`          | Milliseconds to wait before retrying a write that conflicted with another process's, or that was interrupted by losing the connection. |
 | `retryUpdateCount` | `number` | `10`           | Maximum number of write attempts before giving up on it.                                                                               |
-| `refreshTimeout`   | `number` | `300`          | How often (in seconds) the store polls Redis for changes made by other instances.                                                      |
+| `refreshTimeout`   | `number` | `300`          | How often (in seconds) the store polls Redis for changes made by other instances. The default is `5` with a read-only config.          |
 | `delayInit`        | `boolean | `false`        | Whether to delay calling `init()` or do it in the constructor in the background                                                        |
 
 ```typescript

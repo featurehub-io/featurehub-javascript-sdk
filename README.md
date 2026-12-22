@@ -930,6 +930,14 @@ new RedisSessionStoreUrl("redis://localhost:6379", fhConfig);
 The Redis store self registers with the config on start and unless you specify (in the third option, see the package for details), it will immediately initialise itself.
 It is compatible with the Redis backing store of all other SDKs.
 
+A process can also run from Redis alone, without connecting to FeatureHub and without writing to Redis, as long as
+something else keeps Redis up to date:
+
+```typescript
+const fhConfig = EdgeFeatureHubConfig.readOnly("<client-evaluated API key>");
+new RedisSessionStoreUrl("redis://localhost:6379", fhConfig);
+```
+
 Call `store.close()` on shutdown. See the
 [package README](https://www.npmjs.com/package/featurehub-store-redis) for all constructor
 variants and configuration options.

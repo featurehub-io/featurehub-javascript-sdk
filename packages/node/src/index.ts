@@ -4,6 +4,7 @@ import {
   connectionFromEnvironment,
   defaultEdgeTypeProviderConfig,
   EdgeFeatureHubConfig as CoreEdgeFeatureHubConfig,
+  type EdgeFeatureHubConfigOptions,
   EdgeType,
   FeatureHubConfig,
   FeatureHubEventSourceClient,
@@ -51,8 +52,20 @@ export class EdgeFeatureHubConfig extends CoreEdgeFeatureHubConfig {
     );
   }
 
-  constructor(host?: string, apiKey?: string) {
-    super(host || environment.edgeUrl, apiKey || environment.apiKey);
+  /**
+   * As the core config's, with the API key from FEATUREHUB_CLIENT_API_KEY if it is not given in code.
+   * FEATUREHUB_EDGE_URL and FEATUREHUB_CONNECT_* are not used.
+   */
+  public static override readOnly(apiKey?: string): EdgeFeatureHubConfig {
+    return new EdgeFeatureHubConfig(undefined, apiKey, { readOnly: true });
+  }
+
+  constructor(host?: string, apiKey?: string, options?: EdgeFeatureHubConfigOptions) {
+    super(
+      host || environment.edgeUrl,
+      apiKey || (options?.readOnly ? environment.clientApiKey : environment.apiKey),
+      options,
+    );
   }
 }
 

@@ -67,6 +67,8 @@ export interface BaseProviderOptions<TOptions> extends TransportSelection {
 export interface ProviderConnection {
   host?: string | undefined;
   apiKey?: string | undefined;
+  /** the features come from a shared store alone: no host is needed or used (feature-store.yaml read_only) */
+  readOnly?: boolean | undefined;
 }
 
 // tracking needs a context of its own, and fetches nothing
@@ -146,6 +148,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   protected readonly apiKey: string | undefined;
   protected readonly clientEval: boolean;
   protected readonly waitForReadyMs: number;
+  private readonly readOnly: boolean;
 
   protected config?: FeatureHubConfig;
   /**
@@ -189,10 +192,22 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (!options) {
       throw new Error(`${providerName} requires its options.`);
     }
-    const host = given(connection.host);
+    this.readOnly = connection.readOnly === true;
+    const host = this.readOnly ? undefined : given(connection.host);
     const apiKey = given(connection.apiKey);
 
-    if (host === undefined && apiKey === undefined) {
+    if (this.readOnly) {
+      if (apiKey === undefined || !isClientEvaluatedKey(apiKey)) {
+        throw new Error(
+          `${providerName} requires a client-evaluated \`apiKey\` (one containing a *) in read-only mode.`,
+        );
+      }
+      if (!options.configFactory) {
+        throw new Error(
+          `${providerName} requires a \`configFactory\` in read-only mode, to add the shared store its features come from.`,
+        );
+      }
+    } else if (host === undefined && apiKey === undefined) {
       if (!options.configFactory) {
         throw new Error(
           `${providerName} requires \`host\` and \`apiKey\`, or a \`configFactory\` whose config gets its features from stores.`,
@@ -225,6 +240,12 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const cfg = this.options.configFactory
       ? this.options.configFactory({ ...this.options, host: this.host, apiKey: this.apiKey })
       : this.createConfig();
+    if (this.readOnly && cfg.isReadOnly !== true) {
+      cfg.forceClose();
+      throw new Error(
+        "The `configFactory` must return a read-only config (EdgeFeatureHubConfig.readOnly) in read-only mode.",
+      );
+    }
     this.config = cfg;
 
     if (this.apiKey === undefined) {
@@ -258,7 +279,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       },
     });
 
-    applyTransport(cfg, this.options, this.defaultTransport);
+    if (!this.readOnly) {
+      applyTransport(cfg, this.options, this.defaultTransport);
+    }
     cfg.init();
     return cfg;
   }

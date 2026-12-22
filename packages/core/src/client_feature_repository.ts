@@ -58,6 +58,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     RawUpdateFeatureListener
   >();
   private _catchAndReleaseMode = false;
+  // a full set, or a failure, has come from somewhere other than a store
+  private _connectionHasAnswered = false;
   // indexed by id
   private _catchReleaseStates = new Map<string, FeatureState>();
   private _newFeatureStateAvailableListeners: Map<
@@ -151,6 +153,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             );
           break;
         case SSEResultState.Failure:
+          this._connectionHasAnswered = true;
           this.connectionFailedPermanently();
           break;
         case SSEResultState.Feature:
@@ -161,7 +164,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               break;
             }
 
-            if (this._catchAndReleaseMode) {
+            if (this._catches(source)) {
               this._catchUpdatedFeatures([fs], false);
             } else {
               if (this.featureUpdate(fs)) {
@@ -185,11 +188,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             const features = (data as FeatureState[]).filter(
               ClientFeatureRepository.isValidFeature,
             );
-            if (
-              this.hasReceivedInitialState &&
-              this._catchAndReleaseMode &&
-              !this._contextChanging
-            ) {
+            if (!ClientFeatureRepository.isStore(source)) this._connectionHasAnswered = true;
+            if (this.hasReceivedInitialState && this._catches(source) && !this._contextChanging) {
               this._catchUpdatedFeatures(features, true);
               this._rawUpdateListeners
                 .values()
@@ -225,6 +225,21 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
           break;
       }
     }
+  }
+
+  private static isStore(source: string): boolean {
+    return source.endsWith("-store");
+  }
+
+  /**
+   * Whether catch-and-release holds an update back. A store's do not count until FeatureHub has answered, so with a
+   * read-only config, whose features only ever come from one, none is (feature-store.yaml repository_rules)
+   */
+  private _catches(source: string): boolean {
+    return (
+      this._catchAndReleaseMode &&
+      (this._connectionHasAnswered || !ClientFeatureRepository.isStore(source))
+    );
   }
 
   /**

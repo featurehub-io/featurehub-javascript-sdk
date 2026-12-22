@@ -51,6 +51,13 @@ export interface FeatureHubProviderOptions extends BaseProviderOptions<FeatureHu
    * It is given the options with `host` and `apiKey` as resolved (from the environment if not in code).
    */
   configFactory?: (options: FeatureHubProviderOptions) => FeatureHubConfig;
+  /**
+   * Get the features from a shared store alone, such as Redis, which is only read: there is no connection to
+   * FeatureHub, and `host`, the transport options and their environment variables are not used. It needs a
+   * client-evaluated `apiKey` (else `FEATUREHUB_CLIENT_API_KEY`) and a `configFactory` that creates an
+   * `EdgeFeatureHubConfig.readOnly(apiKey)` and its store. Something else has to keep the store up to date.
+   */
+  readOnly?: boolean;
 }
 
 // featurehub-protocol.yaml providers.environment_variables.set: present and not empty once trimmed
@@ -92,7 +99,8 @@ export class FeatureHubProvider
       apiKey:
         options.apiKey ??
         environment("FEATUREHUB_CLIENT_API_KEY") ??
-        environment("FEATUREHUB_SERVER_API_KEY"),
+        (options.readOnly ? undefined : environment("FEATUREHUB_SERVER_API_KEY")),
+      readOnly: options.readOnly,
     });
   }
 

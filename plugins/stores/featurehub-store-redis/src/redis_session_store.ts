@@ -6,6 +6,7 @@ import {
   type FeatureState,
   fhLog,
   type InternalFeatureRepository,
+  InvalidConfigurationError,
   type RawUpdateFeatureListener,
   SSEResultState,
 } from "featurehub-javascript-core-sdk";
@@ -35,7 +36,7 @@ export interface RedisSessionStoreOptions {
   backoffTimeout?: number;
   /** Maximum number of write attempts before giving up (default: 10) */
   retryUpdateCount?: number;
-  /** How often (in seconds) to poll Redis for external changes (default: 300) */
+  /** How often (in seconds) to poll Redis for external changes (default: 300, or 5 with a read-only config) */
   refreshTimeout?: number;
   /** don't do an immediate init (default: false) */
   delayInit?: boolean;
@@ -49,9 +50,13 @@ const DEFAULTS: Required<RedisSessionStoreOptions> = {
   delayInit: false,
 };
 
+// with a read-only config it is how long a change takes to arrive, as nothing else brings one
+const READ_ONLY_REFRESH_TIMEOUT = 5;
+
 // Minimal structural interface covering what we actually call on both single-node and cluster clients.
 interface RedisLike {
   get(key: string): Promise<string | null>;
+  mGet(keys: string[]): Promise<Array<string | null>>;
   set(key: string, value: string): Promise<unknown>;
   connect(): Promise<unknown>;
   close(): Promise<unknown>;
@@ -120,13 +125,34 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private _pending = 0;
   /** connected, so updates are queued to be written; until then only _known follows them */
   private _attached = false;
+  /** the client has been given its listeners */
+  private _listening = false;
+  /**
+   * The config gets its features from this store alone, so it only reads, and writes nothing the repository tells it
+   * (feature-store.yaml read_only)
+   */
+  private readonly _readOnly: boolean;
+  /** the read in progress in read-only mode, as one can take longer than the time between them */
+  private _reading: Promise<void> | undefined;
 
   protected constructor(config: FeatureHubConfig, options?: Partial<RedisSessionStoreOptions>) {
     this._config = config;
     this._prefix = options?.prefix ?? DEFAULTS.prefix;
     this._backoffTimeout = options?.backoffTimeout ?? DEFAULTS.backoffTimeout;
     this._retryCount = options?.retryUpdateCount ?? DEFAULTS.retryUpdateCount;
-    this._refreshTimeout = options?.refreshTimeout ?? DEFAULTS.refreshTimeout;
+    this._readOnly = config.isReadOnly === true;
+    this._refreshTimeout =
+      options?.refreshTimeout ??
+      (this._readOnly ? READ_ONLY_REFRESH_TIMEOUT : DEFAULTS.refreshTimeout);
+
+    if (this._readOnly) {
+      if (!Number.isFinite(this._refreshTimeout) || this._refreshTimeout <= 0) {
+        throw new InvalidConfigurationError(
+          `refreshTimeout is ${this._refreshTimeout}: with a read-only config it must be more than 0 seconds`,
+        );
+      }
+      config.addReadOnlyStore?.(this);
+    }
   }
 
   // ── key derivation ───────────────────────────────────────────────────────
@@ -154,7 +180,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── Redis helpers ────────────────────────────────────────────────────────
 
   private async _readFeaturesFromRedis(): Promise<FeatureState[] | null> {
-    const raw = await this._client.get(this._featuresKey());
+    return this._parseFeatures(await this._client.get(this._featuresKey()));
+  }
+
+  private _parseFeatures(raw: string | null | undefined): FeatureState[] | null {
     if (!raw) {
       fhLog.trace("[featurehubsdk] no features found in redis source");
       return null;
@@ -319,6 +348,60 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     this._lastSha = currentSha;
   }
 
+  // ── read-only mode ───────────────────────────────────────────────────────
+
+  /**
+   * Connects if need be, and reads Redis. It never fails: the next one is along soon, and until then the features
+   * there are stay as they are.
+   */
+  private _readOnlyRefresh(): Promise<void> {
+    this._reading ??= this._readIfChanged()
+      .catch((e) => {
+        if (!this._closed) {
+          fhLog.error("RedisSessionStore: could not read the features, and will try again", e);
+        }
+      })
+      .finally(() => {
+        this._reading = undefined;
+      });
+    return this._reading;
+  }
+
+  private async _readIfChanged(): Promise<void> {
+    if (this._closed) return;
+    await this._connect();
+    if (this._closed) {
+      await this._disconnect();
+      return;
+    }
+    this._attached = true;
+    this._active = true;
+
+    let sha = await this._client.get(this._shaKey());
+    if (sha === null || sha === this._lastSha) return;
+
+    let raw: string | null | undefined;
+    if (this._isCluster) {
+      // the keys are in different slots, so cannot be read together. The features are written first, so these are the
+      // sha's or newer, and newer ones have a new sha for the next refresh to find
+      raw = await this._client.get(this._featuresKey());
+    } else {
+      [sha = null, raw] = await this._client.mGet([this._shaKey(), this._featuresKey()]);
+    }
+
+    const features = this._parseFeatures(raw);
+    if (this._closed || sha === null) return;
+    if (!features?.every((f) => typeof f === "object" && f !== null)) {
+      fhLog.warn(
+        "RedisSessionStore: the features in redis are missing or unreadable, ignoring them",
+      );
+      return;
+    }
+    this._repository?.notify(SSEResultState.Features, features, REDIS_STORE_SOURCE);
+    this._lastFeatures = features;
+    this._lastSha = sha;
+  }
+
   // ── async handlers for RawUpdateFeatureListener callbacks ───────────────
 
   private async _handleProcessUpdates(features: FeatureState[]): Promise<void> {
@@ -360,7 +443,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   /**
    * Connect to Redis, rehydrate the repository from any stored state, and start the
    * refresh timer. Must be awaited before the store is operational. Calling it again does nothing more, unless it
-   * failed.
+   * failed. With a read-only config it does not fail if Redis cannot be reached: the refresh timer keeps trying.
    */
   init(): Promise<void> {
     this._init ??= this._attach().catch((e) => {
@@ -395,6 +478,16 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return;
     }
 
+    if (this._readOnly) {
+      if (this._closed) return;
+      this._repository = this._config.repository() as InternalFeatureRepository;
+      // only for the full sets of other stores: see processUpdates
+      this._listener = this._repository.registerRawUpdateFeatureListener(this);
+      this._timer = setInterval(() => void this._readOnlyRefresh(), this._refreshTimeout * 1000);
+      await this._readOnlyRefresh();
+      return;
+    }
+
     // before connecting, or FeatureHub's full set could come and go unseen. Still registered if connecting fails,
     // for when init() is called again
     if (this._listener === undefined && !this._closed) {
@@ -402,33 +495,13 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       this._listener = this._repository.registerRawUpdateFeatureListener(this);
     }
 
-    if (!this._client.isOpen) {
-      fhLog.trace("connecting to redis");
-      try {
-        await this._client.connect();
-      } catch (e) {
-        // it is left open, and could not be connected again
-        if (this._client.isOpen) this._client.destroy();
-        throw e;
-      }
-      fhLog.trace("connected to redis");
-    }
+    await this._connect();
 
     if (this._closed) {
       // while it was connecting, when there was nothing to disconnect
       await this._disconnect();
       return;
     }
-
-    // Without a listener, losing the connection ends the process; with one the client reconnects. It is added once
-    // connected, so that init() fails if Redis cannot be reached rather than waiting for it
-    this._client.on("error", (e) => {
-      fhLog.error("RedisSessionStore: redis connection error", e);
-      if (this._closed) this._abandon();
-    });
-    this._client.on("ready", () => {
-      if (!this._closed) void this._enqueue("refresh", () => this._refreshFromRedis());
-    });
 
     // queued, so that it comes before any update that arrives meanwhile
     this._attached = true;
@@ -453,6 +526,35 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     );
 
     this._active = true;
+  }
+
+  private async _connect(): Promise<void> {
+    if (!this._client.isOpen) {
+      fhLog.trace("connecting to redis");
+      try {
+        await this._client.connect();
+      } catch (e) {
+        // it is left open, and could not be connected again
+        if (this._client.isOpen) this._client.destroy();
+        throw e;
+      }
+      fhLog.trace("connected to redis");
+    }
+
+    if (this._listening || this._closed) return;
+    this._listening = true;
+
+    // Without a listener, losing the connection ends the process; with one the client reconnects. It is added once
+    // connected, so that init() fails if Redis cannot be reached rather than waiting for it
+    this._client.on("error", (e) => {
+      fhLog.error("RedisSessionStore: redis connection error", e);
+      if (this._closed) this._abandon();
+    });
+    this._client.on("ready", () => {
+      if (this._closed) return;
+      if (this._readOnly) void this._readOnlyRefresh();
+      else void this._enqueue("refresh", () => this._refreshFromRedis());
+    });
   }
 
   private async _disconnect(): Promise<void> {
@@ -500,6 +602,15 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── RawUpdateFeatureListener ─────────────────────────────────────────────
 
   processUpdates(features: FeatureState[], source: string): void {
+    if (this._readOnly) {
+      // Another store's full set (a local YAML file's, say) has removed this one's features, which would not be
+      // loaded again until they changed. This store's win, whichever was created first
+      const another = STORE_SOURCES.has(source) && source !== REDIS_STORE_SOURCE;
+      if (another && this._lastFeatures && !this._closed) {
+        this._repository?.notify(SSEResultState.Features, this._lastFeatures, REDIS_STORE_SOURCE);
+      }
+      return;
+    }
     if (!this._follows(source)) return;
     const before = this._known ?? [];
     this._known = features;
@@ -540,7 +651,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   }
 
   private _follows(source: string): boolean {
-    return !STORE_SOURCES.has(source) && !this._closed;
+    return !this._readOnly && !STORE_SOURCES.has(source) && !this._closed;
   }
 
   private async _write(

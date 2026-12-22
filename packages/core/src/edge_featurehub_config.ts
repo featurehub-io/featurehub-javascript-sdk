@@ -10,6 +10,7 @@ import {
   fhLog,
   InvalidConfigurationError,
   type ReadinessListenerHandle,
+  type ReadOnlyStore,
   validatePollInterval,
 } from "./feature_hub_config";
 import type { FeatureStateHolder } from "./feature_state";
@@ -95,6 +96,11 @@ function queryName(parameter: string): string {
   }
 }
 
+export interface EdgeFeatureHubConfigOptions {
+  /** get the features from a shared store alone: see {@link EdgeFeatureHubConfig.readOnly} */
+  readOnly?: boolean;
+}
+
 export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private readonly _host: string;
   private readonly _hostQuery: string;
@@ -114,6 +120,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _timeout: number | undefined = undefined;
   private _edgeType: EdgeType = EdgeType.STREAMING;
   private readonly _noopMode: boolean;
+  private readonly _readOnly: boolean;
+  private readonly _readOnlyStores: Array<ReadOnlyStore> = [];
 
   private _isClosed = false;
   private _extraHeaders: ExtraHeaders | undefined;
@@ -137,9 +145,49 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return EdgeFeatureHubConfig._singleton;
   }
 
-  constructor(host?: string, apiKey?: string) {
+  /**
+   * A config whose features come from a shared store alone, such as Redis (feature-store.yaml read_only): it never
+   * connects to FeatureHub, and the store is only read. Something else has to keep the store up to date. Create the
+   * store with this config before using it.
+   *
+   * @param apiKey - a client-evaluated API key (one containing a *). It names the environment, and is sent nowhere
+   * @throws InvalidConfigurationError if there is no API key, or it is a server-evaluated one
+   */
+  public static readOnly(apiKey?: string): EdgeFeatureHubConfig {
+    return new EdgeFeatureHubConfig(undefined, apiKey, { readOnly: true });
+  }
+
+  constructor(host?: string, apiKey?: string, options?: EdgeFeatureHubConfigOptions) {
     this._edgeType = defaultEdgeTypeProviderConfig.defaultEdgeProvider;
     this._timeout = defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds;
+    this._readOnly = options?.readOnly === true;
+
+    if (this._readOnly) {
+      if (!apiKey) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs an API key, as it names the environment whose features are in the store",
+        );
+      }
+      if (!apiKey.includes("*")) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs a client-evaluated API key (one containing a *): the features of a " +
+            "server-evaluated one are for a single context, so they cannot be shared in a store",
+        );
+      }
+
+      // whatever host was given is not used
+      this._noopMode = false;
+      this._apiKey = apiKey;
+      this._apiKeys = [apiKey];
+      this._clientEval = true;
+      this._originalUrl = "";
+      this._host = "";
+      this._hostQuery = "";
+      this._url = "";
+
+      fhLog.trace("creating new featurehub config in read-only mode (features come from a store).");
+      return;
+    }
 
     if (!host || !apiKey) {
       this._noopMode = true;
@@ -243,6 +291,15 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._host;
   }
 
+  get isReadOnly(): boolean {
+    return this._readOnly;
+  }
+
+  addReadOnlyStore(store: ReadOnlyStore): void {
+    if (this._isClosed) throw new ConfigurationClosedError("addReadOnlyStore");
+    this._readOnlyStores.push(store);
+  }
+
   hostQuery(): string {
     return this._hostQuery;
   }
@@ -311,12 +368,21 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     edgeServSupplier: EdgeServiceProvider,
     repository?: InternalFeatureRepository,
   ): EdgeService {
-    const es = edgeServSupplier(
-      repository || this.repository(),
-      this,
-      this._edgeType,
-      this.pollInterval(),
-    );
+    if (this._readOnly && this._readOnlyStores.length === 0) {
+      throw new InvalidConfigurationError(
+        "read-only mode needs a shared store, such as featurehub-store-redis: create it with this config first",
+      );
+    }
+
+    // read-only mode never connects, whatever the connection mode and its interval are
+    const es = this._readOnly
+      ? new NoopEdgeService()
+      : edgeServSupplier(
+          repository || this.repository(),
+          this,
+          this._edgeType,
+          this.pollInterval(),
+        );
 
     this._initialized = true;
 
@@ -371,6 +437,9 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._isClosed = true;
     this._usageAdapter?.close();
     this._usageAdapter = undefined;
+    // they do not follow the repository, so it does not close them
+    this._readOnlyStores.forEach((store) => store.close());
+    this._readOnlyStores.length = 0;
     this._repository?.close();
     this._repository = undefined;
     this._clientContext = undefined;
@@ -477,6 +546,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   featureUrl(): string {
+    if (this._readOnly) return "";
+
     if (this.edgeType === EdgeType.STREAMING) {
       return this._hostQuery ? `${this._url}?${this._hostQuery}` : this._url;
     }

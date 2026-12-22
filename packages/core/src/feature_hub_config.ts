@@ -144,6 +144,11 @@ export function configHostQuery(config: FeatureHubConfig): string {
   return typeof query === "string" ? query : "";
 }
 
+/** A shared store that is the only source of a read-only config's features. */
+export interface ReadOnlyStore {
+  close(): void;
+}
+
 export interface FeatureHubConfig {
   /**
    * indicates the system is ready
@@ -197,6 +202,15 @@ export interface FeatureHubConfig {
 
   // the query string the host was given with (without the "?"), sent before the SDK's own parameters
   hostQuery?(): string;
+
+  /**
+   * The features come from a shared store alone, which is only read, and there is no connection to FeatureHub
+   * (feature-store.yaml read_only).
+   */
+  readonly isReadOnly?: boolean;
+
+  /** for a shared store to say that it supplies this read-only config's features: it is closed with the config */
+  addReadOnlyStore?(store: ReadOnlyStore): void;
 
   // this is the fully constructed URL depending on if you are using polling or streaming
   featureUrl(): string;

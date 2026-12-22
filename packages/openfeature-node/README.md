@@ -52,6 +52,7 @@ Resolutions report `SPLIT` for a percentage rollout and `TARGETING_MATCH` for an
 | `cacheTimeToLiveMs` | REST passive cache TTL; implies `transport: "passive"`.                                                                                                       |
 | `waitForReadyMs`    | How long `initialize`, and a resolution that has to change a server-evaluated key's context, wait for the features. Default 10s.                              |
 | `configFactory`     | Build the FeatureHub config yourself, to attach interceptors, stores and usage plugins (see below).                                                           |
+| `readOnly`          | Get the features from a shared store alone, with no connection to FeatureHub (see below).                                                                     |
 
 ### Environment variables
 
@@ -76,6 +77,27 @@ const provider = new FeatureHubProvider({
 ```
 
 Giving only one of the host and key is an error.
+
+### Read-only: features from Redis alone
+
+With `readOnly`, the provider gets its features from a shared Redis store, which it only reads, and never connects to FeatureHub. Something else has to keep Redis up to date: another process with a FeatureHub connection and a Redis store.
+
+```ts
+import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
+import { RedisSessionStoreUrl } from "featurehub-store-redis";
+
+const provider = new FeatureHubProvider({
+  readOnly: true,
+  apiKey: process.env.FEATUREHUB_CLIENT_API_KEY!,
+  configFactory: ({ apiKey }) => {
+    const config = EdgeFeatureHubConfig.readOnly(apiKey);
+    new RedisSessionStoreUrl("redis://localhost:6379", config);
+    return config;
+  },
+});
+```
+
+The key must be client-evaluated. `host`, the transport options, `FEATUREHUB_EDGE_URL`, `FEATUREHUB_SERVER_API_KEY` and `FEATUREHUB_CONNECT_*` are not used. Redis is checked for changes every 5 seconds, or the store's `refreshTimeout`. If there are no features within `waitForReadyMs`, initialisation fails, but the store keeps looking and the provider becomes ready when there are.
 
 ## Tracking
 
