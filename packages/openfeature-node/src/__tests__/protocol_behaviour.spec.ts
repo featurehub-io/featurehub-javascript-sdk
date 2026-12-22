@@ -88,18 +88,22 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 let domainCount = 0;
 
-function setup(answers: Record<string, Answer>) {
+function setup(answers: Record<string, Answer>, waitForReadyMs = 1000) {
   const domain = `kwong-pastry-${++domainCount}`;
   let config: EdgeFeatureHubConfig | undefined;
+  let edge: ScriptedEdge | undefined;
 
   const provider = new FeatureHubProvider({
     host: "http://localhost:8085",
     // server-evaluated: each OpenFeature context is a context change in the repository
     apiKey: "default/env-ling/lingorm",
-    waitForReadyMs: 1000,
+    waitForReadyMs,
     configFactory: (options) => {
       config = new EdgeFeatureHubConfig(options.host, options.apiKey);
-      config.edgeServiceProvider((repo) => new ScriptedEdge(repo, answers));
+      config.edgeServiceProvider((repo) => {
+        edge = new ScriptedEdge(repo, answers);
+        return edge;
+      });
       return config;
     },
   });
@@ -129,6 +133,7 @@ function setup(answers: Record<string, Answer>) {
     changed,
     repo: () => config!.repository(),
     config: () => config,
+    requests: () => edge!.headers,
     start: () => OpenFeature.setProviderAndWait(domain, provider),
   };
 }
@@ -184,16 +189,16 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     expect(t.events).toEqual([ProviderEvents.Ready, ProviderEvents.Stale]);
     // the features held are the empty context's, not orm's
     expect(details.value).toBe("chago");
-    expect(details.errorCode).toBe(ErrorCode.GENERAL);
-    expect(details.errorMessage).toContain("could not fetch the features for the new context");
+    expect(details.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(details.errorMessage).toContain("has stopped sending features");
 
     // nor on a later resolution for the same context
     const again = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
     expect(again.value).toBe("chago");
-    expect(again.errorCode).toBe(ErrorCode.GENERAL);
+    expect(again.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
   });
 
-  it("refuses a different context while another context's resolution is in progress", async () => {
+  it("has one active context: a resolution for another waits its turn, then gets its own features", async () => {
     let answer: (value?: unknown) => void = () => {};
     const after = new Promise((resolve) => (answer = resolve));
     const t = setup({
@@ -202,28 +207,100 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
       "userkey=orm": [feature("kwong_pastry", "keep silent")],
     });
     await t.start();
+    const read = (targetingKey?: string) =>
+      t.client.getStringDetails("kwong_pastry", "chago", targetingKey ? { targetingKey } : {});
 
-    const lingling = t.client.getStringDetails("kwong_pastry", "chago", {
-      targetingKey: "lingling",
-    });
-    const sameContext = t.client.getStringDetails("kwong_pastry", "chago", {
-      targetingKey: "lingling",
-    });
+    // even the context whose features are still held waits, once a change has started
+    const reads = [read("lingling"), read("orm"), read("lingling"), read()];
     await tick();
-    const orm = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
-
-    expect(orm.value).toBe("chago");
-    expect(orm.errorCode).toBe(ErrorCode.INVALID_CONTEXT);
-    expect(orm.errorMessage).toContain("server-evaluated");
+    expect(t.requests()).toEqual(["", "userkey=lingling"]);
 
     answer();
-    expect((await lingling).value).toBe("always wonder");
-    expect((await sameContext).value).toBe("always wonder");
+    const results = await Promise.all(reads);
 
-    // once nothing is in progress, the context may change
-    const later = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
-    expect(later.value).toBe("keep silent");
-    expect(later.errorCode).toBeUndefined();
+    expect(results.map((d) => d.value)).toEqual([
+      "always wonder",
+      "keep silent",
+      "always wonder",
+      "omu&co",
+    ]);
+    expect(results.every((d) => d.errorCode === undefined)).toBe(true);
+  });
+
+  it("is not ready for a context whose features are late, and never gives them to another context", async () => {
+    let answer: (value?: unknown) => void = () => {};
+    const after = new Promise((resolve) => (answer = resolve));
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "userkey=lingling": [feature("kwong_pastry", "always wonder")],
+        "userkey=orm": { features: [feature("kwong_pastry", "keep silent", 2)], after },
+      },
+      100,
+    );
+    await t.start();
+    const read = (targetingKey: string) =>
+      t.client.getStringDetails("kwong_pastry", "chago", { targetingKey });
+
+    expect((await read("lingling")).value).toBe("always wonder");
+    expect(await read("orm")).toMatchObject({
+      value: "chago",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    // waited for again, but not asked for again
+    expect((await read("orm")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(t.requests()).toEqual(["", "userkey=lingling", "userkey=orm"]);
+
+    answer();
+    await tick();
+    expect((await read("orm")).value).toBe("keep silent");
+    expect(t.requests()).toHaveLength(3);
+
+    // the features held are orm's now, so lingling's are fetched
+    await read("lingling");
+    expect(t.requests().at(-1)).toBe("userkey=lingling");
+  });
+
+  it("waits at most waitForReadyMs, its turn included, and does not change the context for nobody", async () => {
+    const never = new Promise(() => {});
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "userkey=lingling": { features: [], after: never },
+        "userkey=orm": { features: [], after: never },
+        "userkey=fiona": { features: [], after: never },
+      },
+      200,
+    );
+    await t.start();
+
+    const started = Date.now();
+    const results = await Promise.all(
+      ["lingling", "orm", "fiona"].map((targetingKey) =>
+        t.client.getStringDetails("kwong_pastry", "chago", { targetingKey }),
+      ),
+    );
+
+    expect(results.every((d) => d.errorCode === ErrorCode.PROVIDER_NOT_READY)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(550);
+    expect(t.requests()).not.toContain("userkey=fiona");
+  });
+
+  it("serves only the context whose features it holds once the connection has stopped", async () => {
+    const t = setup({
+      "": [feature("kwong_pastry", "omu&co")],
+      "userkey=lingling": [feature("kwong_pastry", "always wonder")],
+    });
+    await t.start();
+    const read = (targetingKey: string) =>
+      t.client.getStringDetails("kwong_pastry", "chago", { targetingKey });
+    await read("lingling");
+
+    t.repo().notify(SSEResultState.Failure, null, "test");
+
+    expect((await read("orm")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect((await read("lingling")).value).toBe("always wonder");
+    expect(t.requests()).toEqual(["", "userkey=lingling"]);
   });
 
   it("fails initialisation on an initial context it cannot send, leaving no connection behind", async () => {

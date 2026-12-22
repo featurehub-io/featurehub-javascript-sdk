@@ -43,18 +43,14 @@ export class InvalidContextError extends Error {
 }
 
 /**
- * Raised when a server-evaluated key is asked to resolve a context other than the one it is resolving. Such
- * a key holds one context, evaluated by Edge, for every OpenFeature client in the process: two code paths
- * resolving different contexts at the same time would each be given the other's values.
+ * Raised when the features for a context are not held: they have not arrived in time, or can no longer be
+ * fetched. A server-evaluated key has one active context, whose features Edge evaluates, and no other
+ * context's are ever used in their place.
  */
-export class ContextConflictError extends Error {
-  constructor() {
-    super(
-      "A server-evaluated API key holds one evaluation context for the whole process, and a resolution for a " +
-        "different context arrived while another context's was in progress. Use the same context everywhere, " +
-        "or a client-evaluated key (containing '*') to resolve many contexts at once.",
-    );
-    this.name = "ContextConflictError";
+export class ContextNotReadyError extends Error {
+  constructor(message = "The features for this evaluation context have not arrived yet.") {
+    super(message);
+    this.name = "ContextNotReadyError";
   }
 }
 

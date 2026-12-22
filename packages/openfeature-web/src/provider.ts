@@ -10,8 +10,10 @@ import { OpenFeatureEventEmitter } from "@openfeature/web-sdk";
 import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-client-sdk";
 import { EdgeFeatureHubConfig } from "featurehub-javascript-client-sdk";
 import {
+  asStale,
   type BaseProviderOptions,
   captureFeature,
+  ContextNotReadyError,
   contextSignature,
   FeatureHubProviderCore,
   type ProviderEventSink,
@@ -24,16 +26,19 @@ export interface FeatureHubWebProviderOptions
   /** Base URL of FeatureHub Edge, e.g. `https://edge.featurehub.io`. */
   host?: string;
   /**
-   * A **client-evaluated** FeatureHub API key (contains `*`): the full feature
-   * bundle — including rollout strategies — is delivered to the browser and
-   * every OpenFeature resolution is evaluated locally. Server-evaluated keys
-   * are not supported by this provider because the OpenFeature web paradigm
-   * resolves synchronously.
+   * A FeatureHub API key. Its kind decides where features are evaluated:
+   *
+   * - **server-evaluated keys** (recommended in a browser): FeatureHub
+   *   evaluates the features for the application's one context, and the rollout
+   *   strategies never reach the browser. Changing the context fetches the
+   *   features again: await `OpenFeature.setContext` before resolving for it.
+   * - **client-evaluated keys** (contain a `*`): every rollout strategy is
+   *   delivered to the browser, and evaluated there.
    *
    * With no host and no key, a `configFactory` can supply a config whose features come from stores.
    */
   apiKey?: string;
-  /** How long `initialize` waits for the first feature payload. Default 10s. */
+  /** How long `initialize`, and a context change with a server-evaluated key, wait for the features. Default 10s. */
   waitForReadyMs?: number;
   /**
    * Build the FeatureHub config yourself, to attach value interceptors, feature stores and usage plugins.
@@ -45,9 +50,9 @@ export interface FeatureHubWebProviderOptions
  * Official OpenFeature provider for FeatureHub (Web/browser).
  *
  * The provider holds no evaluation logic of its own: it drives a
- * [FeatureHubConfig]{@link FeatureHubConfig}, which keeps the entire feature
- * bundle in a local repository, and every OpenFeature resolution is evaluated
- * locally against the current context — never with a per-flag network call.
+ * [FeatureHubConfig]{@link FeatureHubConfig}, which keeps the features in a
+ * local repository, and every OpenFeature resolution is answered from it,
+ * synchronously — never with a per-flag network call.
  *
  * Because this runs in a browser, the default transport is REST passive: Edge
  * is only contacted when a resolution happens after the cached bundle has
@@ -64,23 +69,15 @@ export class FeatureHubWebProvider
   public readonly events = new OpenFeatureEventEmitter();
 
   /**
-   * The single FeatureHub context the web paradigm evaluates against; created
-   * in `initialize`, rebuilt on `onContextChange`, and reused across
-   * resolutions.
+   * Client-evaluated keys: the single FeatureHub context the web paradigm
+   * evaluates against; created in `initialize`, rebuilt on `onContextChange`,
+   * and reused across resolutions.
    */
   private context?: ClientContext;
   private currentSignature?: string;
 
   constructor(options: FeatureHubWebProviderOptions) {
     super("FeatureHubWebProvider", options);
-    if (!this.clientEval) {
-      // fail fast: this provider evaluates synchronously from a locally held
-      // repository, which only client-evaluated keys can populate correctly.
-      throw new Error(
-        "FeatureHubWebProvider requires a client-evaluated API key (containing '*'). " +
-          "Server-evaluated keys cannot be resolved synchronously in a browser.",
-      );
-    }
   }
 
   protected get eventSink(): ProviderEventSink {
@@ -99,16 +96,67 @@ export class FeatureHubWebProvider
 
   async initialize(context?: EvaluationContext): Promise<void> {
     // a context FeatureHub cannot represent fails before anything connects
-    toContextRecord(context);
+    const signature = contextSignature(context);
+
+    if (this.clientEval) {
+      const cfg = this.startConfig();
+      this.applyContext(context);
+      await this.awaitReady(cfg);
+      return;
+    }
+
+    const deadline = Date.now() + this.waitForReadyMs;
+    // active from the start, as features a store has are taken to be the first context's
+    this.activeSignature = signature;
     const cfg = this.startConfig();
-    this.applyContext(context);
-    await this.awaitReady(cfg);
+    await this.within(deadline, this.changeContext(cfg, context));
+    await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
   }
 
-  /** Keeps the single evaluation context in step with the OpenFeature client context. */
-  onContextChange(_oldContext: EvaluationContext, newContext: EvaluationContext): void {
-    if (this.config) {
+  /**
+   * Keeps the single evaluation context in step with the OpenFeature client
+   * context. With a server-evaluated key its features have to be fetched:
+   * OpenFeature reports RECONCILING until the promise settles.
+   */
+  onContextChange(
+    _oldContext: EvaluationContext,
+    newContext: EvaluationContext,
+  ): Promise<void> | void {
+    const cfg = this.config;
+    if (!cfg) {
+      return;
+    }
+    if (this.clientEval) {
       this.applyContext(newContext);
+      return;
+    }
+
+    const signature = contextSignature(newContext);
+    if (this.stopped) {
+      // nothing can be fetched: the last features serve only the context they belong to
+      this.activeSignature = signature;
+      return;
+    }
+    if (signature === this.activeSignature && signature === this.heldSignature) {
+      return;
+    }
+    return this.reconcile(cfg, newContext, signature);
+  }
+
+  private async reconcile(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext,
+    signature: string,
+  ): Promise<void> {
+    const deadline = Date.now() + this.waitForReadyMs;
+    if (signature !== this.activeSignature) {
+      await this.within(deadline, this.changeContext(cfg, context));
+    }
+    try {
+      await this.awaitActiveContext(cfg, deadline);
+    } catch (e) {
+      // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later
+      if (!(e instanceof ContextNotReadyError)) throw e;
     }
   }
 
@@ -173,9 +221,38 @@ export class FeatureHubWebProvider
     defaultValue: unknown,
     logger: Logger,
   ): ResolutionDetails<unknown> {
-    return this.resolveSync(flagKey, kind, defaultValue, logger, () =>
-      captureFeature(this.contextFor(context).feature(flagKey)),
-    );
+    if (this.clientEval) {
+      return this.resolveSync(flagKey, kind, defaultValue, logger, () =>
+        captureFeature(this.contextFor(context).feature(flagKey)),
+      );
+    }
+
+    const resolution = this.resolveSync(flagKey, kind, defaultValue, logger, () => {
+      this.checkHeld(contextSignature(context));
+      return captureFeature(this.sharedContext!.feature(flagKey));
+    });
+    return !this.stopped && this.heldSignature !== this.activeSignature
+      ? asStale(resolution)
+      : resolution;
+  }
+
+  /**
+   * featurehub-protocol.yaml single_context.synchronous_resolution: a resolution cannot wait, so while a
+   * context change is in progress it uses the previous context's features, for up to waitForReadyMs.
+   * @throws ContextNotReadyError if the features held cannot be used for the context
+   */
+  private checkHeld(signature: string): void {
+    if (signature === this.heldSignature && signature === this.activeSignature) {
+      return;
+    }
+    // another context than the application's (another domain's, say): there is only one
+    if (this.stopped || signature !== this.activeSignature) {
+      throw this.contextNotReady();
+    }
+    if (Date.now() - this.contextChangedAt > this.waitForReadyMs) {
+      this.refreshIfStale(this.config!);
+      throw this.contextNotReady();
+    }
   }
 
   /**

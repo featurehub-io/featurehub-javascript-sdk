@@ -6,20 +6,23 @@ import {
   type TrackingEventDetails,
 } from "@openfeature/core";
 import type {
+  ClientContext,
   EdgeService,
   FeatureHubConfig,
   FeatureState,
   InternalFeatureRepository,
 } from "featurehub-javascript-core-sdk";
-import { ClientEvalFeatureContext, Readyness } from "featurehub-javascript-core-sdk";
+import { ClientEvalFeatureContext, EdgeType, Readyness } from "featurehub-javascript-core-sdk";
 
 import {
-  ContextConflictError,
+  ContextNotReadyError,
+  contextSignature,
   InvalidContextError,
   isClientEvaluatedKey,
   toContextRecord,
 } from "./context-mapper";
 import {
+  contextNotReadyResolution,
   type FeatureEvaluation,
   type FeatureKind,
   generalErrorResolution,
@@ -30,6 +33,7 @@ import {
 
 // both platforms have it, but this package's tsconfig has neither the DOM nor the node types
 declare const setTimeout: (callback: () => void, ms: number) => unknown;
+declare const clearTimeout: (timer: unknown) => void;
 
 /** How the provider keeps its local repository up to date. */
 export type Transport = "streaming" | "polling" | "passive";
@@ -150,9 +154,23 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
    */
   protected ready = false;
 
+  /**
+   * Server-evaluated keys have exactly one active context (featurehub-protocol.yaml
+   * providers.context_change.single_context): Edge evaluates the features for it, and the repository holds one
+   * context's features at a time. This is it, held for the provider's lifetime, which also keeps the SDK's
+   * reference count at 1.
+   */
+  protected sharedContext: ClientContext | undefined;
+  /** the active context: the one FeatureHub was last asked for */
+  protected activeSignature: string | undefined;
+  /** the context whose features are held; not the active one while a context change is in progress */
+  protected heldSignature: string | undefined;
+  /** when the active context became active */
+  protected contextChangedAt = 0;
+
   private started = false;
   /** the connection has stopped for good (connection failed, or environment stale) */
-  private stopped = false;
+  protected stopped = false;
   private staleEmitted = false;
   private lastReadiness: Readyness = Readyness.NotReady;
   /** key → last seen feature version, so polls that change nothing stay silent. */
@@ -287,6 +305,84 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   }
 
   /**
+   * Makes a context the active one, and asks FeatureHub for its features. Until they arrive the previous
+   * context's are held. The promise may only settle once they have arrived, or not at all: bound it.
+   */
+  protected changeContext(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext | undefined,
+  ): Promise<unknown> {
+    const record = toContextRecord(context);
+    this.activeSignature = contextSignature(context);
+    this.contextChangedAt = Date.now();
+
+    const ctx = (this.sharedContext ??= cfg.context({}));
+    // the SDK's attributes setter merges into the attributes there are, and clear() leaves the user key
+    ctx.userKey(undefined);
+    ctx.clear();
+    ctx.attributes = record;
+    return ctx.build();
+  }
+
+  /**
+   * Waits until the active context's features are held, the source stops for good, or the deadline.
+   * @throws ContextNotReadyError if they are not held by then
+   */
+  protected async awaitActiveContext(cfg: FeatureHubConfig, deadline: number): Promise<void> {
+    const signature = this.activeSignature;
+
+    if (this.heldSignature !== signature && !this.stopped) {
+      this.refreshIfStale(cfg);
+      const readiness = await cfg.waitForReady(Math.max(0, deadline - Date.now()));
+      if (readiness === Readyness.Ready && this.activeSignature === signature) {
+        this.heldSignature = signature;
+      }
+    }
+
+    if (this.config !== cfg || this.heldSignature !== signature) {
+      throw this.contextNotReady();
+    }
+  }
+
+  protected contextNotReady(): ContextNotReadyError {
+    return this.stopped
+      ? new ContextNotReadyError(
+          "FeatureHub has stopped sending features, so none can be fetched for this evaluation context.",
+        )
+      : new ContextNotReadyError();
+  }
+
+  /**
+   * Passive polling only asks FeatureHub again when a feature is evaluated, and none is while a context's
+   * features are awaited, so a context change whose request failed would otherwise never recover.
+   */
+  protected refreshIfStale(cfg: FeatureHubConfig): void {
+    if (cfg.edgeType !== EdgeType.REST_PASSIVE) {
+      return;
+    }
+    const edge = (
+      this.sharedContext as { edgeService?: () => EdgeService | undefined } | undefined
+    )?.edgeService?.();
+    // it makes no request until the interval has passed; a failure is retried after the next one
+    edge?.poll(true)?.catch(() => {});
+  }
+
+  /** Waits for the work, or until the deadline, whichever is first; the readiness check that follows decides. */
+  protected async within(deadline: number, work: Promise<unknown>): Promise<void> {
+    let timer: unknown;
+    try {
+      await Promise.race([
+        work,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * OpenFeature tracking: records a FeatureHub named usage event (ClientContext.recordNamedUsage) with the
    * evaluation context and the event's details, for the registered usage plugins (Segment, say). It needs a
    * usage plugin to go anywhere, and never fails the caller: an unusable context records nothing.
@@ -325,6 +421,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.lastReadiness = Readyness.NotReady;
     this.featureVersions.clear();
     this.seenPayload = false;
+    this.sharedContext = undefined;
+    this.activeSignature = undefined;
+    this.heldSignature = undefined;
     const cfg = this.config;
     this.config = undefined;
     try {
@@ -378,8 +477,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     err: unknown,
     logger: Logger | undefined,
   ): ResolutionDetails<unknown> {
-    if (err instanceof InvalidContextError || err instanceof ContextConflictError) {
+    if (err instanceof InvalidContextError) {
       return invalidContextResolution(defaultValue, err);
+    }
+    if (err instanceof ContextNotReadyError) {
+      return contextNotReadyResolution(defaultValue, err);
     }
     logger?.error(`FeatureHub evaluation of '${flagKey}' failed`, err);
     return generalErrorResolution(defaultValue, err);
@@ -395,6 +497,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     switch (readiness) {
       case Readyness.Ready:
         this.ready = true;
+        // a full set, which is the active context's: the SDK discards one for an earlier context
+        this.heldSignature = this.activeSignature;
         // a recovery from no features; not the end of a context change (Stale -> Ready), which kept resolving
         if (this.started && !wasReady) {
           this.eventSink.emit(PROVIDER_READY, { message: "FeatureHub repository is ready" });

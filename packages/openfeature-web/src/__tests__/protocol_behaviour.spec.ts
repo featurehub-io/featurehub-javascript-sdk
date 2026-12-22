@@ -1,4 +1,10 @@
-import { ErrorCode, OpenFeature, ProviderEvents, ProviderStatus } from "@openfeature/web-sdk";
+import {
+  ClientProviderEvents,
+  ErrorCode,
+  OpenFeature,
+  ProviderEvents,
+  ProviderStatus,
+} from "@openfeature/web-sdk";
 import {
   EdgeFeatureHubConfig,
   type EdgeService,
@@ -227,5 +233,113 @@ describe("FeatureHubWebProvider against the FeatureHub SDK's protocol behaviour"
       value: "plain",
       reason: "STATIC",
     });
+  });
+});
+
+// featurehub-protocol.yaml context_change.single_context.synchronous_resolution
+describe("FeatureHubWebProvider with a server-evaluated key", () => {
+  /** answers a context's request when told to */
+  class ContextEdge implements EdgeService {
+    readonly headers: string[] = [];
+    constructor(private readonly repo: InternalFeatureRepository) {}
+
+    async contextChange(header: string): Promise<void> {
+      this.headers.push(header);
+      if (header === "userkey=lingling") this.answer("always wonder");
+    }
+    answer(value: string) {
+      this.repo.notify(SSEResultState.Features, [feature(value)], "test");
+    }
+    clientEvaluated = () => false;
+    requiresReplacementOnHeaderChange = () => false;
+    close(): void {}
+    poll = () => Promise.resolve();
+  }
+
+  async function start(waitForReadyMs = 1000) {
+    const domain = `lingorm-${++domainCount}`;
+    let edge: ContextEdge | undefined;
+    let repo: InternalFeatureRepository | undefined;
+    const client = OpenFeature.getClient(domain);
+    const events: string[] = [];
+    client.addHandler(ClientProviderEvents.Reconciling, () => events.push("RECONCILING"));
+
+    await OpenFeature.setContext(domain, { targetingKey: "lingling" });
+    await OpenFeature.setProviderAndWait(
+      domain,
+      new FeatureHubWebProvider({
+        host: "http://localhost:8085",
+        apiKey: "default/env-ling/sirilak",
+        waitForReadyMs,
+        configFactory: (options) => {
+          const config = new EdgeFeatureHubConfig(options.host, options.apiKey);
+          config.edgeServiceProvider((r) => {
+            repo = r;
+            edge = new ContextEdge(r);
+            return edge;
+          });
+          return config;
+        },
+      }),
+    );
+    return {
+      events,
+      edge: edge!,
+      repo: repo!,
+      setContext: (targetingKey: string) => OpenFeature.setContext(domain, { targetingKey }),
+      read: () => client.getStringDetails("kwong_pastry", "chago"),
+    };
+  }
+
+  afterEach(async () => {
+    await OpenFeature.clearProviders();
+    await OpenFeature.clearContexts();
+  });
+
+  it("fetches the features for the context, once", async () => {
+    const t = await start();
+
+    expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
+    t.read();
+    await t.setContext("lingling");
+
+    expect(t.edge.headers).toEqual(["userkey=lingling"]);
+    expect(t.events).toEqual([]);
+  });
+
+  it("reconciles a context change: the previous values are STALE until the new features arrive", async () => {
+    const t = await start();
+
+    const changed = t.setContext("orm");
+    expect(t.events).toEqual(["RECONCILING"]);
+    expect(t.read()).toMatchObject({ value: "always wonder", reason: "STALE" });
+
+    t.edge.answer("keep silent");
+    await changed;
+    expect(t.read()).toMatchObject({ value: "keep silent", reason: "STATIC" });
+    expect(t.edge.headers).toEqual(["userkey=lingling", "userkey=orm"]);
+  });
+
+  it("is not ready once waitForReadyMs has passed, until the features arrive", async () => {
+    const t = await start(100);
+
+    await t.setContext("orm");
+    await tick();
+    expect(t.read()).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
+
+    t.edge.answer("keep silent");
+    expect(t.read()).toMatchObject({ value: "keep silent", reason: "STATIC" });
+  });
+
+  it("serves only the context whose features it holds once the connection has stopped", async () => {
+    const t = await start();
+    t.repo.notify(SSEResultState.Failure, null, "test");
+
+    await t.setContext("orm");
+    expect(t.read()).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
+    await t.setContext("lingling");
+    expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
+    expect(t.edge.headers).toEqual(["userkey=lingling"]);
+    expect(t.events).toEqual([]);
   });
 });

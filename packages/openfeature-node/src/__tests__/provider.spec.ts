@@ -170,6 +170,7 @@ vi.mock("featurehub-javascript-node-sdk", () => {
       if (value === undefined) return undefined;
       return Array.isArray(value) ? value.map((v) => String(v)).join(joinSep) : String(value);
     },
+    EdgeType: { REST_ACTIVE: "REST_ACTIVE", REST_PASSIVE: "REST_PASSIVE", STREAMING: "STREAMING" },
     Readyness: { NotReady: "NotReady", Ready: "Ready", Failed: "Failed" },
   };
 });
@@ -406,7 +407,7 @@ describe("FeatureHubProvider (server-evaluated key)", () => {
     expect(h.state.buildSnapshots.at(-1)).toEqual({ userkey: "u2" });
   });
 
-  it("refuses a concurrent resolution for another context, so users never see each other's bundle", async () => {
+  it("serialises concurrent resolutions for different contexts, so users never see each other's bundle", async () => {
     const provider = await readyProvider(SERVER_KEY);
 
     // make evaluation results context-dependent: the flag is true for u1, false for u2
@@ -433,9 +434,10 @@ describe("FeatureHubProvider (server-evaluated key)", () => {
 
     expect(v1.value).toBe(true); // u1's evaluation
     expect(v1.errorCode).toBeUndefined();
-    // u2's arrived while u1's was in progress: an error, not u1's bundle
+    // u2's waited its turn, and has its own bundle
     expect(v2.value).toBe(false);
-    expect(v2.errorCode).toBe("INVALID_CONTEXT");
+    expect(v2.errorCode).toBeUndefined();
+    expect(h.state.buildSnapshots.slice(1)).toEqual([{ userkey: "u1" }, { userkey: "u2" }]);
   });
 
   it("force-closes on shutdown even with a shared server-eval context (no connection leak)", async () => {

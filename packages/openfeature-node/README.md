@@ -37,21 +37,21 @@ If your service evaluates with a single application-wide context, set it **befor
 ## API keys
 
 - **Client-evaluated keys** (contain a `*`): the bundle — including rollout strategies — is delivered to the provider and every evaluation runs locally against the supplied context. Use this for services handling many different users; contexts are evaluated per call with no shared state.
-- **Server-evaluated keys** (`default/...`): Edge evaluates the features for one context, which the provider holds for every OpenFeature client in the process, fetching them again when the context changes (honouring `ETag`/`304`). Every code path must use the same context: a resolution for a different context while another context's is in progress fails with `INVALID_CONTEXT`, rather than return the other context's values. If the features for a new context cannot be fetched, the resolution fails with `GENERAL` and the next one tries again. Use a client-evaluated key for services that evaluate for many users.
+- **Server-evaluated keys** (`default/...`): Edge evaluates the features for one context at a time, so the provider has exactly **one active context**, shared by every OpenFeature client in the process. A resolution for a different context makes it the active one and waits for its features to be fetched; resolutions that arrive meanwhile wait their turn, whatever their context, and none is ever given another context's values. If the features have not arrived within `waitForReadyMs`, the resolution returns the default with `PROVIDER_NOT_READY`. These keys suit a single user, such as a batch process: use a client-evaluated key for services that evaluate for many users, as every change of context is a request to Edge.
 
 Resolutions report `SPLIT` for a percentage rollout and `TARGETING_MATCH` for any other matched strategy (including one FeatureHub applied for a server-evaluated key), each with the strategy id as `variant`; `STATIC` when no strategy applies; and `DISABLED`, with the code default, for a feature that has no value. A value supplied as a string (by a value interceptor, say) is converted to the type asked for: `"true"` and `"false"` for a boolean, a numeric string for a number. Errors use the standard OpenFeature codes (`FLAG_NOT_FOUND`, `TYPE_MISMATCH`, `PARSE_ERROR`, `INVALID_CONTEXT`, `PROVIDER_NOT_READY`, `PROVIDER_FATAL`). Flag metadata holds the feature's properties, plus `featureVersion` and `featureType`.
 
 ## Options
 
-| Option | Description |
-| --- | --- |
-| `host` | FeatureHub Edge base URL. Defaults to `FEATUREHUB_EDGE_URL`. |
-| `apiKey` | FeatureHub SDK API key (see above). Defaults to `FEATUREHUB_CLIENT_API_KEY`, else `FEATUREHUB_SERVER_API_KEY`. |
-| `transport` | `"streaming"`, `"polling"` or `"passive"`. Without it (or the two options below), the mode comes from the environment, and is streaming if that does not say. |
-| `pollIntervalMs` | REST active polling interval; implies `transport: "polling"`. |
-| `cacheTimeToLiveMs` | REST passive cache TTL; implies `transport: "passive"`. |
-| `waitForReadyMs` | How long `initialize` waits for readiness. Default 10s. |
-| `configFactory` | Build the FeatureHub config yourself, to attach interceptors, stores and usage plugins (see below). |
+| Option              | Description                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`              | FeatureHub Edge base URL. Defaults to `FEATUREHUB_EDGE_URL`.                                                                                                  |
+| `apiKey`            | FeatureHub SDK API key (see above). Defaults to `FEATUREHUB_CLIENT_API_KEY`, else `FEATUREHUB_SERVER_API_KEY`.                                                |
+| `transport`         | `"streaming"`, `"polling"` or `"passive"`. Without it (or the two options below), the mode comes from the environment, and is streaming if that does not say. |
+| `pollIntervalMs`    | REST active polling interval; implies `transport: "polling"`.                                                                                                 |
+| `cacheTimeToLiveMs` | REST passive cache TTL; implies `transport: "passive"`.                                                                                                       |
+| `waitForReadyMs`    | How long `initialize`, and a resolution that has to change a server-evaluated key's context, wait for the features. Default 10s.                              |
+| `configFactory`     | Build the FeatureHub config yourself, to attach interceptors, stores and usage plugins (see below).                                                           |
 
 ### Environment variables
 
@@ -89,7 +89,7 @@ client.track("checkout-complete", { targetingKey: "user-123" }, { value: 99.95, 
 
 `PROVIDER_CONFIGURATION_CHANGED` is emitted with the keys of the features that changed: a new version, a feature added, or one deleted or no longer in a full set.
 
-If the connection to FeatureHub stops for good once features have arrived (the API key is rejected, or FeatureHub says the environment is stale), the provider emits `PROVIDER_STALE`, once, and keeps resolving from the last features it received. This also happens if the connection stops with the very first response: initialisation succeeds, and `PROVIDER_STALE` follows `PROVIDER_READY`. If the connection is rejected before any features arrive, initialisation fails as `PROVIDER_FATAL`. A server-evaluated key's context change keeps resolving from the previous context's features until the new ones arrive, and emits no event.
+If the connection to FeatureHub stops for good once features have arrived (the API key is rejected, or FeatureHub says the environment is stale), the provider emits `PROVIDER_STALE`, once, and keeps resolving from the last features it received. This also happens if the connection stops with the very first response: initialisation succeeds, and `PROVIDER_STALE` follows `PROVIDER_READY`. If the connection is rejected before any features arrive, initialisation fails as `PROVIDER_FATAL`. With a server-evaluated key those features serve only the context they were fetched for: any other gets `PROVIDER_NOT_READY`. A context change emits no event.
 
 ## Migrating from the FeatureHub Node SDK
 
@@ -116,16 +116,16 @@ await OpenFeature.setProviderAndWait(new FeatureHubProvider()); // the same vari
 const client = OpenFeature.getClient();
 ```
 
-| FeatureHub SDK | Provider |
-| --- | --- |
-| `new EdgeFeatureHubConfig(url, apiKey)` | `new FeatureHubProvider({ host, apiKey })`; either may come from the environment, as for the SDK |
+| FeatureHub SDK                                                         | Provider                                                                                                    |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `new EdgeFeatureHubConfig(url, apiKey)`                                | `new FeatureHubProvider({ host, apiKey })`; either may come from the environment, as for the SDK            |
 | `new EdgeFeatureHubConfig()` with only stores (a local YAML file, say) | `new FeatureHubProvider({ configFactory })`, the factory attaching the stores ([Stores only](#stores-only)) |
-| `fhConfig.streaming()` | `transport: "streaming"` |
-| `fhConfig.restActive(30000)` | `pollIntervalMs: 30000` |
-| `fhConfig.restPassive(30000)` | `cacheTimeToLiveMs: 30000` |
-| `FEATUREHUB_CONNECT_TYPE`, `FEATUREHUB_CONNECT_INTERVAL` | read as by the SDK, when no transport option is given |
-| `await fhConfig.init().waitForReady()` | `await OpenFeature.setProviderAndWait(provider)`; `waitForReadyMs` sets how long it waits |
-| `fhConfig.close()` | `await OpenFeature.close()` |
+| `fhConfig.streaming()`                                                 | `transport: "streaming"`                                                                                    |
+| `fhConfig.restActive(30000)`                                           | `pollIntervalMs: 30000`                                                                                     |
+| `fhConfig.restPassive(30000)`                                          | `cacheTimeToLiveMs: 30000`                                                                                  |
+| `FEATUREHUB_CONNECT_TYPE`, `FEATUREHUB_CONNECT_INTERVAL`               | read as by the SDK, when no transport option is given                                                       |
+| `await fhConfig.init().waitForReady()`                                 | `await OpenFeature.setProviderAndWait(provider)`; `waitForReadyMs` sets how long it waits                   |
+| `fhConfig.close()`                                                     | `await OpenFeature.close()`                                                                                 |
 
 ### Contexts and reading features
 
@@ -156,34 +156,34 @@ if (await client.getBooleanValue("checkout-v2", false, context)) {
 }
 ```
 
-| FeatureHub SDK | OpenFeature |
-| --- | --- |
-| `.userKey("user-123")` | `targetingKey: "user-123"` |
-| `.sessionKey(id)` | `session: id` |
-| `.country(...)`, `.device(...)`, `.platform(...)`, `.version(...)` | `country`, `device`, `platform`, `version`, as the enum's string value (`StrategyAttributeCountryName.NewZealand` is `"new_zealand"`) |
-| `.attributeValue("plan", "enterprise")` | `plan: "enterprise"`; a list of strings, numbers, booleans or dates is fine, a nested object is `INVALID_CONTEXT`. Keys other than the well-known ones keep their case |
-| a `Date` attribute value | the same `Date` (or a list of them); it is evaluated, and sent to FeatureHub, as UTC to the second |
-| `ctx.isEnabled(key)`, `ctx.getFlag(key)`, `ctx.getBoolean(key)` | `client.getBooleanValue(key, false, context)` |
-| `ctx.getString(key)` | `client.getStringValue(key, default, context)` |
-| `ctx.getNumber(key)` | `client.getNumberValue(key, default, context)` |
-| `ctx.getJson(key)` | `client.getObjectValue(key, default, context)`; the value must be a JSON object |
-| `ctx.getRawJson(key)` | no equivalent: OpenFeature only gives the parsed object |
-| `ctx.recordNamedUsage(name, params)` | `client.track(name, context, params)` ([Tracking](#tracking)) |
-| `ctx.isSet(key)` | `get...Details(...)`: `errorCode` is `FLAG_NOT_FOUND` if the feature does not exist; `reason` is `DISABLED` if it exists with no value |
-| the strategy that matched (`feature(key).getValue().strategyId`) | `details.variant`, with `details.reason` (`SPLIT`, `TARGETING_MATCH` or `STATIC`) |
-| `feature(key).featureProperties` | `details.flagMetadata`, which also holds `featureVersion` and `featureType` |
-| `feature(key).locked` | no equivalent |
+| FeatureHub SDK                                                     | OpenFeature                                                                                                                                                            |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.userKey("user-123")`                                             | `targetingKey: "user-123"`                                                                                                                                             |
+| `.sessionKey(id)`                                                  | `session: id`                                                                                                                                                          |
+| `.country(...)`, `.device(...)`, `.platform(...)`, `.version(...)` | `country`, `device`, `platform`, `version`, as the enum's string value (`StrategyAttributeCountryName.NewZealand` is `"new_zealand"`)                                  |
+| `.attributeValue("plan", "enterprise")`                            | `plan: "enterprise"`; a list of strings, numbers, booleans or dates is fine, a nested object is `INVALID_CONTEXT`. Keys other than the well-known ones keep their case |
+| a `Date` attribute value                                           | the same `Date` (or a list of them); it is evaluated, and sent to FeatureHub, as UTC to the second                                                                     |
+| `ctx.isEnabled(key)`, `ctx.getFlag(key)`, `ctx.getBoolean(key)`    | `client.getBooleanValue(key, false, context)`                                                                                                                          |
+| `ctx.getString(key)`                                               | `client.getStringValue(key, default, context)`                                                                                                                         |
+| `ctx.getNumber(key)`                                               | `client.getNumberValue(key, default, context)`                                                                                                                         |
+| `ctx.getJson(key)`                                                 | `client.getObjectValue(key, default, context)`; the value must be a JSON object                                                                                        |
+| `ctx.getRawJson(key)`                                              | no equivalent: OpenFeature only gives the parsed object                                                                                                                |
+| `ctx.recordNamedUsage(name, params)`                               | `client.track(name, context, params)` ([Tracking](#tracking))                                                                                                          |
+| `ctx.isSet(key)`                                                   | `get...Details(...)`: `errorCode` is `FLAG_NOT_FOUND` if the feature does not exist; `reason` is `DISABLED` if it exists with no value                                 |
+| the strategy that matched (`feature(key).getValue().strategyId`)   | `details.variant`, with `details.reason` (`SPLIT`, `TARGETING_MATCH` or `STATIC`)                                                                                      |
+| `feature(key).featureProperties`                                   | `details.flagMetadata`, which also holds `featureVersion` and `featureType`                                                                                            |
+| `feature(key).locked`                                              | no equivalent                                                                                                                                                          |
 
-With a server-evaluated key the SDK fetched features for each context you built. The provider holds a single context, and fetches again only when an evaluation's context differs from the last one. Evaluating a different context while another context's evaluation is in progress fails with `INVALID_CONTEXT`, so a client-evaluated key suits services that evaluate for many users.
+With a server-evaluated key the SDK fetched features for each context you built. The provider holds a single context, and fetches again only when an evaluation's context differs from the last one. Evaluations for different contexts take turns, so a client-evaluated key suits services that evaluate for many users.
 
 ### Listening for changes
 
-| FeatureHub SDK | OpenFeature |
-| --- | --- |
-| `fhConfig.addReadinessListener(...)` | `client.addHandler(ProviderEvents.Ready, ...)`, and `client.providerStatus` |
-| readiness `Failed` | `setProviderAndWait` rejects, and `providerStatus` is `FATAL` |
-| `fhConfig.addConnectionEventListener(...)` | `client.addHandler(ProviderEvents.Stale, ...)` |
-| `feature(key).addListener(...)` | `client.addHandler(ProviderEvents.ConfigurationChanged, (details) => ...)`; `details.flagsChanged` lists the keys, so read the ones you need again |
+| FeatureHub SDK                             | OpenFeature                                                                                                                                        |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fhConfig.addReadinessListener(...)`       | `client.addHandler(ProviderEvents.Ready, ...)`, and `client.providerStatus`                                                                        |
+| readiness `Failed`                         | `setProviderAndWait` rejects, and `providerStatus` is `FATAL`                                                                                      |
+| `fhConfig.addConnectionEventListener(...)` | `client.addHandler(ProviderEvents.Stale, ...)`                                                                                                     |
+| `feature(key).addListener(...)`            | `client.addHandler(ProviderEvents.ConfigurationChanged, (details) => ...)`; `details.flagsChanged` lists the keys, so read the ones you need again |
 
 ### Interceptors, stores and usage plugins
 
