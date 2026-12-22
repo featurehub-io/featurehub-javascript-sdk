@@ -20,7 +20,7 @@ The image has the same version as the FeatureHub Node SDK (`featurehub-javascrip
 | Variable                      |                                                                                                   |
 |-------------------------------|---------------------------------------------------------------------------------------------------|
 | `FEATUREHUB_EDGE_URL`         | required: the FeatureHub Edge URL                                                                 |
-| `FEATUREHUB_CLIENT_API_KEY`   | required: a client evaluated API key (one containing a `*`), the same one the applications use    |
+| `FEATUREHUB_CLIENT_API_KEY`   | required: a client evaluated API key (one containing a `*`), the same one the applications use. Only one: run a service for each environment |
 | `FEATUREHUB_REDIS_URL`        | required: the Redis to write to ([Connecting to Redis](#connecting-to-redis))                      |
 | `FEATUREHUB_REDIS_PREFIX`     | what the Redis keys start with, by default `featurehub`                                           |
 | `FEATUREHUB_CONNECT_TYPE`     | `streaming` (the default), or `active` to poll                                                    |

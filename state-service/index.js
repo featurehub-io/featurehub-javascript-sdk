@@ -44,6 +44,10 @@ function redisOptions() {
 }
 
 const apiKey = required("FEATUREHUB_CLIENT_API_KEY");
+if (/[\s,]/.test(apiKey)) {
+  console.error("FEATUREHUB_CLIENT_API_KEY must be a single API key: run a service for each");
+  process.exit(1);
+}
 if (!apiKey.includes("*")) {
   console.error(
     "FEATUREHUB_CLIENT_API_KEY must be a client evaluated API key (one containing a *)",

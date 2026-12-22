@@ -183,6 +183,8 @@ test("refuses to start without what it needs", async () => {
   await Promise.all([
     fails(/FEATUREHUB_CLIENT_API_KEY is required/),
     fails(/must be a client evaluated API key/, "FEATUREHUB_CLIENT_API_KEY=omu/chago/juad"),
+    fails(/must be a single API key/, `FEATUREHUB_CLIENT_API_KEY=${apiKey},omu/chago/ju*ad`),
+    fails(/must be a single API key/, `FEATUREHUB_CLIENT_API_KEY=${apiKey} omu/chago/ju*ad`),
     fails(
       /rediss:\/\//,
       `FEATUREHUB_CLIENT_API_KEY=${apiKey}`,
