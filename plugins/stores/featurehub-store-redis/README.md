@@ -10,7 +10,7 @@ after they arrive on any one of them, without every instance needing its own per
 connection to FeatureHub. Also, if a connection temporarily fails to FeatureHub, as long as Redis is available
 then updates will keep arriving.
 
-**Note** This is a standard format across the SDKs that support Redis, all languages will be able  to use the same Redis backing store and set of keys.
+**Note** This is a standard format across the SDKs that support Redis, all languages will be able to use the same Redis backing store and set of keys.
 
 **Node.js only.** Requires Node.js ≥ 20.
 
@@ -33,12 +33,12 @@ The `redis` package (v5) and `featurehub-javascript-core-sdk` are peer dependenc
 ### Connect via URL
 
 ```typescript
-import { EdgeFeatureHubConfig } from 'featurehub-javascript-node-sdk';
-import { RedisSessionStoreUrl } from 'featurehub-store-redis';
+import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
+import { RedisSessionStoreUrl } from "featurehub-store-redis";
 
 const fhConfig = new EdgeFeatureHubConfig(edgeUrl, apiKey);
 
-const store = new RedisSessionStoreUrl('redis://localhost:6379', fhConfig);
+const store = new RedisSessionStoreUrl("redis://localhost:6379", fhConfig);
 
 await fhConfig.init();
 ```
@@ -46,31 +46,31 @@ await fhConfig.init();
 ### Connect via client options (TLS, auth, etc.)
 
 ```typescript
-import { RedisSessionStoreClient } from 'featurehub-store-redis';
+import { RedisSessionStoreClient } from "featurehub-store-redis";
 
 const store = new RedisSessionStoreClient(
   {
-    socket: { host: 'redis.internal', port: 6380, tls: true },
+    socket: { host: "redis.internal", port: 6380, tls: true },
     password: process.env.REDIS_PASSWORD,
   },
   fhConfig,
 );
-
 ```
 
 ### Connect to a Redis Cluster
 
 ```typescript
-import { RedisSessionStoreCluster } from 'featurehub-store-redis';
+import { RedisSessionStoreCluster } from "featurehub-store-redis";
 
 const store = new RedisSessionStoreCluster(
   {
     rootNodes: [
-      { host: 'redis-node-1', port: 6379 },
-      { host: 'redis-node-2', port: 6379 },
+      { host: "redis-node-1", port: 6379 },
+      { host: "redis-node-2", port: 6379 },
     ],
   },
-  fhConfig, { delay}
+  fhConfig,
+  { delay },
 );
 await store.init();
 ```
@@ -84,19 +84,19 @@ disconnects from Redis once the updates already received are written. A closed s
 
 All three classes accept an optional `RedisSessionStoreOptions` object as their last argument.
 
-| Option             | Type | Default        | Description |
-|--------------------|------|----------------|-------------|
-| `prefix`           | `string` | `"featurehub"` | Prefix for all Redis keys written by this store. Change this if multiple environments or applications share the same Redis instance. |
+| Option             | Type     | Default        | Description                                                                                                                            |
+| ------------------ | -------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`           | `string` | `"featurehub"` | Prefix for all Redis keys written by this store. Change this if multiple environments or applications share the same Redis instance.   |
 | `backoffTimeout`   | `number` | `500`          | Milliseconds to wait before retrying a write that conflicted with another process's, or that was interrupted by losing the connection. |
-| `retryUpdateCount` | `number` | `10`           | Maximum number of write attempts before giving up on it. |
-| `refreshTimeout`   | `number` | `300`          | How often (in seconds) the store polls Redis for changes made by other instances. |
-|`delayInit` | `boolean| `false`        | Whether to delay calling `init()` or do it in the constructor in  the background| 
+| `retryUpdateCount` | `number` | `10`           | Maximum number of write attempts before giving up on it.                                                                               |
+| `refreshTimeout`   | `number` | `300`          | How often (in seconds) the store polls Redis for changes made by other instances.                                                      |
+| `delayInit`        | `boolean | `false`        | Whether to delay calling `init()` or do it in the constructor in the background                                                        |
 
 ```typescript
-const store = new RedisSessionStoreUrl('redis://localhost:6379', fhConfig, {
-  prefix: 'myapp',
-  refreshTimeout: 60,   // check for external changes every minute
-  backoff_timeout: 200,  // faster retry on conflict
+const store = new RedisSessionStoreUrl("redis://localhost:6379", fhConfig, {
+  prefix: "myapp",
+  refreshTimeout: 60, // check for external changes every minute
+  backoff_timeout: 200, // faster retry on conflict
 });
 ```
 
@@ -121,9 +121,11 @@ the connection as ready, so it is `false` while the client is reconnecting.
 
 ### Losing the connection
 
-`init()` fails if Redis cannot be reached. After that, if the connection drops, the store logs the error and
-the Redis client reconnects. Updates received meanwhile are written once it has, and if Redis comes back
-without the features, the store writes them again. If the store is closed while the connection is down, it
+`init()` fails if Redis cannot be reached. When the constructor calls it for you, the failure is logged and your
+application carries on with the features from FeatureHub; call `init()` to try again. After that, if the
+connection drops, the store logs the error and the Redis client reconnects. Updates received meanwhile are
+written once it has. If Redis comes back without the features, the next update from FeatureHub writes them:
+the periodic refresh, and the one on reconnecting, only read. If the store is closed while the connection is down, it
 disconnects at once, and updates that are waiting are not written.
 
 ---
@@ -139,6 +141,14 @@ to push an update.
 A periodic refresh timer (default every 5 minutes) compares the SHA-256 fingerprint stored in
 Redis against the last-known fingerprint. If they differ, another instance has written newer
 state and the local repository is reloaded from Redis.
+
+Create the store before the config connects to FeatureHub. It follows FeatureHub's updates from the moment it is
+created (or, with `delayInit`, from when you call `init()`), so it does not matter if FeatureHub answers before
+Redis has connected: the features are written once it has. FeatureHub may only send its complete set once, so a
+store created later could miss it. It never writes a single feature to an empty Redis, as another process
+would take that for the complete set; it waits until it has one.
+
+Only FeatureHub's features are written, not those of another store, such as a local YAML file.
 
 ### Optimistic locking
 
@@ -170,9 +180,9 @@ to share this way.
 
 Two keys are written per environment:
 
-| Key | Contents |
-|-----|----------|
-| `{prefix}_{environmentId}` | JSON array of `FeatureState` objects |
+| Key                            | Contents                                                     |
+| ------------------------------ | ------------------------------------------------------------ |
+| `{prefix}_{environmentId}`     | JSON array of `FeatureState` objects                         |
 | `{prefix}_{environmentId}_sha` | SHA-256 fingerprint of the above (used for change detection) |
 
 The default prefix is `featurehub`.
