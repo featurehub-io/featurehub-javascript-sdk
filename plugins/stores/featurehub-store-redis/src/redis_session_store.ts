@@ -53,6 +53,9 @@ const DEFAULTS: Required<RedisSessionStoreOptions> = {
 // with a read-only config it is how long a change takes to arrive, as nothing else brings one
 const READ_ONLY_REFRESH_TIMEOUT = 5;
 
+// setInterval takes no longer, and would otherwise run without pause
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 // Minimal structural interface covering what we actually call on both single-node and cluster clients.
 interface RedisLike {
   get(key: string): Promise<string | null>;
@@ -84,8 +87,8 @@ interface RedisSingleNodeLike extends RedisLike {
 
 abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   protected readonly _config: FeatureHubConfig;
-  protected _client!: RedisLike;
-  protected _isCluster = false;
+  protected readonly _client: RedisLike;
+  protected readonly _isCluster: boolean;
 
   private readonly _prefix: string;
   private readonly _backoffTimeout: number;
@@ -135,24 +138,38 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   /** the read in progress in read-only mode, as one can take longer than the time between them */
   private _reading: Promise<void> | undefined;
 
-  protected constructor(config: FeatureHubConfig, options?: Partial<RedisSessionStoreOptions>) {
+  protected constructor(
+    config: FeatureHubConfig,
+    options: Partial<RedisSessionStoreOptions> | undefined,
+    createRedis: () => RedisLike,
+    isCluster = false,
+  ) {
     this._config = config;
     this._prefix = options?.prefix ?? DEFAULTS.prefix;
     this._backoffTimeout = options?.backoffTimeout ?? DEFAULTS.backoffTimeout;
-    this._retryCount = options?.retryUpdateCount ?? DEFAULTS.retryUpdateCount;
+    // reads and writes are always tried once
+    this._retryCount = Math.max(1, (options?.retryUpdateCount ?? DEFAULTS.retryUpdateCount) || 0);
     this._readOnly = config.isReadOnly === true;
     this._refreshTimeout =
       options?.refreshTimeout ??
       (this._readOnly ? READ_ONLY_REFRESH_TIMEOUT : DEFAULTS.refreshTimeout);
 
-    if (this._readOnly) {
-      if (!Number.isFinite(this._refreshTimeout) || this._refreshTimeout <= 0) {
-        throw new InvalidConfigurationError(
-          `refreshTimeout is ${this._refreshTimeout}: with a read-only config it must be more than 0 seconds`,
-        );
-      }
-      config.addReadOnlyStore?.(this);
+    if (!Number.isFinite(this._refreshTimeout) || this._refreshTimeout <= 0) {
+      throw new InvalidConfigurationError(
+        `refreshTimeout is ${this._refreshTimeout}: it must be more than 0 seconds`,
+      );
     }
+
+    // it throws if what it is given is invalid, and then the config must not be left with half a store
+    this._client = createRedis();
+    this._isCluster = isCluster;
+
+    if (this._readOnly) config.addReadOnlyStore?.(this);
+    if (!options?.delayInit) this._initInBackground();
+  }
+
+  private get _refreshIntervalMs(): number {
+    return Math.min(this._refreshTimeout * 1000, LONGEST_TIMER_MS);
   }
 
   // ── key derivation ───────────────────────────────────────────────────────
@@ -454,7 +471,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   }
 
   /** init() for a constructor, which has no caller to tell: without the store, features still come from FeatureHub */
-  protected _initInBackground(): void {
+  private _initInBackground(): void {
     this.init().catch((e) => {
       fhLog.error("RedisSessionStore: could not initialise, carrying on without the store", e);
     });
@@ -478,12 +495,15 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return;
     }
 
+    if (this._refusesSeveralKeys()) return;
+
     if (this._readOnly) {
       if (this._closed) return;
       this._repository = this._config.repository() as InternalFeatureRepository;
+      this._repository.onlySource = REDIS_STORE_SOURCE;
       // only for the full sets of other stores: see processUpdates
       this._listener = this._repository.registerRawUpdateFeatureListener(this);
-      this._timer = setInterval(() => void this._readOnlyRefresh(), this._refreshTimeout * 1000);
+      this._timer = setInterval(() => void this._readOnlyRefresh(), this._refreshIntervalMs);
       await this._readOnlyRefresh();
       return;
     }
@@ -496,6 +516,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
 
     await this._connect();
+
+    // they may be given to the config after it is constructed
+    if (!this._closed && this._refusesSeveralKeys()) this.close();
 
     if (this._closed) {
       // while it was connecting, when there was nothing to disconnect
@@ -522,10 +545,20 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
     this._timer = setInterval(
       () => void this._enqueue("refresh timer", () => this._refreshFromRedis()),
-      this._refreshTimeout * 1000,
+      this._refreshIntervalMs,
     );
 
     this._active = true;
+  }
+
+  private _refusesSeveralKeys(): boolean {
+    if (this._config.getApiKeys().length <= 1) return false;
+
+    fhLog.error(
+      "RedisSessionStore: refusing to initialise — the config has several API keys, and the keys in Redis are for one " +
+        "environment: other processes using it would be given the others' features, and could remove them.",
+    );
+    return true;
   }
 
   private async _connect(): Promise<void> {
@@ -592,7 +625,12 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
     // when it is still connecting, init() disconnects
     if (this._attached) this._abandon();
-    void this._enqueue("close", () => this._disconnect());
+    this._queue = this._queue
+      .then(() => this._disconnect())
+      .catch((e) => {
+        fhLog.error("RedisSessionStore: could not disconnect cleanly", e);
+        if (this._client.isOpen) this._client.destroy();
+      });
   }
 
   configChanged(): void {
@@ -684,12 +722,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 /** Connect using a Redis URL string, e.g. `"redis://localhost:6379"`. */
 export class RedisSessionStoreUrl extends RedisSessionStoreBase {
   constructor(url: string, config: FeatureHubConfig, options?: Partial<RedisSessionStoreOptions>) {
-    super(config, options);
-    this._client = createClient({ url }) as unknown as RedisLike;
-    this._isCluster = false;
-    if (!options?.delayInit) {
-      this._initInBackground();
-    }
+    super(config, options, () => createClient({ url }) as unknown as RedisLike);
   }
 }
 
@@ -700,12 +733,7 @@ export class RedisSessionStoreClient extends RedisSessionStoreBase {
     config: FeatureHubConfig,
     options?: Partial<RedisSessionStoreOptions>,
   ) {
-    super(config, options);
-    this._client = createClient(clientOptions) as unknown as RedisLike;
-    this._isCluster = false;
-    if (!options?.delayInit) {
-      this._initInBackground();
-    }
+    super(config, options, () => createClient(clientOptions) as unknown as RedisLike);
   }
 }
 
@@ -716,11 +744,6 @@ export class RedisSessionStoreCluster extends RedisSessionStoreBase {
     config: FeatureHubConfig,
     options?: Partial<RedisSessionStoreOptions>,
   ) {
-    super(config, options);
-    this._client = createCluster(clusterOptions) as unknown as RedisLike;
-    this._isCluster = true;
-    if (!options?.delayInit) {
-      this._initInBackground();
-    }
+    super(config, options, () => createCluster(clusterOptions) as unknown as RedisLike, true);
   }
 }

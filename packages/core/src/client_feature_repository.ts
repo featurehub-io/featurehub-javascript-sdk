@@ -62,6 +62,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _connectionHasAnswered = false;
   // indexed by id
   private _catchReleaseStates = new Map<string, FeatureState>();
+  // the ids of those that came in a full set from the source, so replace another feature with their key
+  private _catchReleaseReplaces = new Set<string>();
+  private _contextHeader: string | undefined;
+
+  /** see InternalFeatureRepository.onlySource */
+  public onlySource: string | undefined;
   private _newFeatureStateAvailableListeners: Map<
     number,
     PostLoadNewFeatureStateAvailableListener
@@ -98,6 +104,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   registerRawUpdateFeatureListener(listener: RawUpdateFeatureListener): number {
     const counter = this._listenerCounter++;
     this._rawUpdateListeners.set(counter, listener);
+    if (this._contextHeader !== undefined) {
+      void this.tellContext(listener, this._contextHeader);
+    }
     return counter;
   }
 
@@ -165,7 +174,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             }
 
             if (this._catches(source)) {
-              this._catchUpdatedFeatures([fs], false);
+              this._catchUpdatedFeatures([fs], false, source);
             } else {
               if (this.featureUpdate(fs)) {
                 this.triggerNewStateAvailable();
@@ -188,17 +197,28 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             const features = (data as FeatureState[]).filter(
               ClientFeatureRepository.isValidFeature,
             );
-            if (!ClientFeatureRepository.isStore(source)) this._connectionHasAnswered = true;
-            if (this.hasReceivedInitialState && this._catches(source) && !this._contextChanging) {
-              this._catchUpdatedFeatures(features, true);
+            const fromStore = ClientFeatureRepository.isStore(source);
+            // FeatureHub's first features replace a store's, rather than being held back
+            const catches = this._connectionHasAnswered && this._catches(source);
+            if (!fromStore) this._connectionHasAnswered = true;
+            if (this.hasReceivedInitialState && catches && !this._contextChanging) {
+              this._catchUpdatedFeatures(features, true, source);
               this._rawUpdateListeners
                 .values()
                 .forEach(
                   (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
                 );
             } else {
+              if (this._contextChanging && !fromStore) {
+                // for the previous context: releasing them would put its values back
+                this.discardHeldUpdates();
+              }
               let updated = false;
-              features.forEach((f) => (updated = this.featureUpdate(f) || updated));
+              const only = source === this.onlySource;
+              const replaces = only || !fromStore;
+              ClientFeatureRepository.onePerKey(features, source).forEach(
+                (f) => (updated = this.featureUpdate(f, replaces, only) || updated),
+              );
               this._checkForDeletedFeatures(features);
               this._rawUpdateListeners
                 .values()
@@ -208,7 +228,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               const firstState = !this.hasReceivedInitialState;
               const wasContextChanging = this._contextChanging;
               this.hasReceivedInitialState = true;
-              this._contextChanging = false;
+              // a store's are not known to be the new context's, so FeatureHub's are still to come
+              if (!fromStore) this._contextChanging = false;
 
               const readinessChanged = this.setReadiness(this.readinessAfterFullSet());
               if (firstState || readinessChanged) {
@@ -225,6 +246,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
           break;
       }
     }
+  }
+
+  private discardHeldUpdates(): void {
+    this._catchReleaseStates.clear();
+    this._catchReleaseReplaces.clear();
+    this._catchReleaseCheckForDeletesOnRelease = undefined;
   }
 
   private static isStore(source: string): boolean {
@@ -377,6 +404,21 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
 
     if (this.readynessState === Readyness.Ready && this.setReadiness(Readyness.Stale)) {
       this.broadcastReadynessState(false);
+    }
+  }
+
+  async contextChanged(header: string): Promise<void> {
+    this._contextHeader = header;
+    await Promise.all(
+      [...this._rawUpdateListeners.values()].map((listener) => this.tellContext(listener, header)),
+    );
+  }
+
+  private async tellContext(listener: RawUpdateFeatureListener, header: string): Promise<void> {
+    try {
+      await listener.contextChanged?.(header);
+    } catch (e) {
+      fhLog.error("a listener failed to follow the change of context", e);
     }
   }
 
@@ -538,8 +580,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       this._catchReleaseCheckForDeletesOnRelease !== undefined
     ) {
       const states = [...this._catchReleaseStates.values()];
+      const replaces = new Set(this._catchReleaseReplaces);
       this._catchReleaseStates.clear(); // remove all existing items
-      states.forEach((fs) => this.featureUpdate(fs));
+      this._catchReleaseReplaces.clear();
+      states.forEach((fs) => this.featureUpdate(fs, replaces.has(fs.id)));
       if (this._catchReleaseCheckForDeletesOnRelease) {
         this._checkForDeletedFeatures(this._catchReleaseCheckForDeletesOnRelease);
         this._catchReleaseCheckForDeletesOnRelease = undefined;
@@ -571,7 +615,22 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     return this.feature(key).isSet();
   }
 
-  private _catchUpdatedFeatures(features: FeatureState[], isFullList: boolean) {
+  /**
+   * Two of the environments of several API keys can have features with the same key: the higher version is used, and
+   * the last of those with the same one. A shared store has one environment's: two are a feature deleted and made
+   * again, which comes last.
+   */
+  private static onePerKey(features: FeatureState[], source: string): FeatureState[] {
+    const lastWins = ClientFeatureRepository.isStore(source);
+    const byKey = new Map<string, FeatureState>();
+    for (const f of features) {
+      const other = byKey.get(f.key);
+      if (!other || lastWins || f.version! >= other.version!) byKey.set(f.key, f);
+    }
+    return byKey.size === features.length ? features : [...byKey.values()];
+  }
+
+  private _catchUpdatedFeatures(features: FeatureState[], isFullList: boolean, source: string) {
     let updatedValues = false;
 
     if (isFullList) {
@@ -579,14 +638,30 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       // and the catch release state needs to keep track of only the latest version and make sure
       // it updates the right data
       this._catchReleaseCheckForDeletesOnRelease = features;
+      features = ClientFeatureRepository.onePerKey(features, source);
     }
 
     if (features && features.length > 0) {
       features.forEach((f) => {
         const existingFeature = this.features.get(f.key);
+        const another =
+          isFullList &&
+          !ClientFeatureRepository.isStore(source) &&
+          ClientFeatureRepository.isAnotherFeature(existingFeature?.getFeatureState(), f);
+        if (isFullList) {
+          // an update held for a feature that has since been deleted, and made again with its key
+          for (const [id, held] of this._catchReleaseStates) {
+            if (held.key === f.key && ClientFeatureRepository.isAnotherFeature(held, f)) {
+              this._catchReleaseStates.delete(id);
+              this._catchReleaseReplaces.delete(id);
+            }
+          }
+        }
+        if (another) this._catchReleaseReplaces.add(f.id);
         if (
           !existingFeature ||
           !existingFeature.exists ||
+          another ||
           (existingFeature.getKey() &&
             f.version! > (existingFeature.getFeatureState()?.version || -1))
         ) {
@@ -610,22 +685,31 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   private triggerNewStateAvailable(): void {
-    if (this.hasReceivedInitialState && this._newFeatureStateAvailableListeners.size > 0) {
-      if (!this._catchAndReleaseMode || this._catchReleaseStates.size > 0) {
-        this._newFeatureStateAvailableListeners.forEach((l) => {
-          try {
-            l(this);
-          } catch (e) {
-            fhLog.log("failed", e);
-          }
-        });
-      }
-    } else {
-      // console.log('new data, no listeners');
+    if (this.hasReceivedInitialState) {
+      this._newFeatureStateAvailableListeners.forEach((l) => {
+        try {
+          l(this);
+        } catch (e) {
+          fhLog.log("failed", e);
+        }
+      });
     }
   }
 
-  private featureUpdate(fs: FeatureState): boolean {
+  /** a feature's id never changes, so the same key with another id is a feature deleted and made again */
+  private static isAnotherFeature(held: FeatureState | undefined, incoming: FeatureState): boolean {
+    return !!held?.id && !!incoming.id && held.id !== incoming.id;
+  }
+
+  /**
+   * Applies a feature unless the one held is newer.
+   *
+   * @param fs - the feature
+   * @param replacesAnother - another feature with its key is replaced whatever the versions, as the source's full set
+   * says which there is. An out-of-date store, or a late single update, may still have the old one
+   * @param always - it is applied whatever the versions
+   */
+  private featureUpdate(fs: FeatureState, replacesAnother = false, always = false): boolean {
     if (fs === undefined || fs.key === undefined) {
       return false;
     }
@@ -639,7 +723,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       holder = newFeature;
     } else if (holder.getFeatureState() !== undefined) {
       const fState = holder.getFeatureState()!;
-      if (fs.version! < fState.version!) {
+      const replaces =
+        always || (replacesAnother && ClientFeatureRepository.isAnotherFeature(fState, fs));
+      if (!replaces && fs.version! < fState.version!) {
         return false;
       }
     }

@@ -170,6 +170,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   protected heldSignature: string | undefined;
   /** when the active context became active */
   protected contextChangedAt = 0;
+  /** the active context's features did not arrive in time, and OpenFeature has been told that the change is over */
+  protected contextTimedOut = false;
 
   private started = false;
   /** the connection has stopped for good (connection failed, or environment stale) */
@@ -263,7 +265,17 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         return cfg.initialized;
       },
       processUpdate: (feature) => this.emitChanged(this.noteVersions([feature], false)),
-      processUpdates: (features) => this.emitChanged(this.noteVersions(features, true)),
+      processUpdates: (features) => {
+        const changed = this.noteVersions(features, true);
+        if (this.contextTimedOut && this.heldSignature === this.activeSignature) {
+          // the application has shown defaults, and nothing else tells it to read the flags again: the versions may
+          // be the previous context's (featurehub-protocol.yaml providers.events)
+          this.contextTimedOut = false;
+          this.emitChanged([...new Set([...this.featureVersions.keys(), ...changed])]);
+        } else {
+          this.emitChanged(changed);
+        }
+      },
       deleteFeature: (feature) => {
         if (!feature?.key) {
           return;
@@ -338,6 +350,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const record = toContextRecord(context);
     this.activeSignature = contextSignature(context);
     this.contextChangedAt = Date.now();
+    this.contextTimedOut = false;
 
     const ctx = (this.sharedContext ??= cfg.context({}));
     // the SDK's attributes setter merges into the attributes there are, and clear() leaves the user key
@@ -447,6 +460,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.sharedContext = undefined;
     this.activeSignature = undefined;
     this.heldSignature = undefined;
+    this.contextTimedOut = false;
     const cfg = this.config;
     this.config = undefined;
     try {
@@ -549,6 +563,21 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (this.started) {
       this.emitStale();
     }
+  }
+
+  /**
+   * STALE again, once a context change is over: OpenFeature reports a provider READY after one, though the connection
+   * has stopped for good (featurehub-protocol.yaml providers.events).
+   */
+  protected repeatStale(): void {
+    if (!this.stopped || !this.started) {
+      return;
+    }
+    // after OpenFeature's own event, which it emits once the change has settled
+    setTimeout(() => {
+      this.staleEmitted = false;
+      this.emitStale();
+    }, 0);
   }
 
   /** STALE once, after READY, while features are held; resolutions continue from the last features. */

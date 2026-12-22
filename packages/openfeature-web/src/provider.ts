@@ -128,6 +128,7 @@ export class FeatureHubWebProvider
     }
     if (this.clientEval) {
       this.applyContext(newContext);
+      this.repeatStale();
       return;
     }
 
@@ -135,6 +136,7 @@ export class FeatureHubWebProvider
     if (this.stopped) {
       // nothing can be fetched: the last features serve only the context they belong to
       this.activeSignature = signature;
+      this.repeatStale();
       return;
     }
     if (signature === this.activeSignature && signature === this.heldSignature) {
@@ -157,7 +159,9 @@ export class FeatureHubWebProvider
     } catch (e) {
       // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later
       if (!(e instanceof ContextNotReadyError)) throw e;
+      if (this.activeSignature === signature && !this.stopped) this.contextTimedOut = true;
     }
+    this.repeatStale(); // it may have stopped meanwhile
   }
 
   resolveBooleanEvaluation(

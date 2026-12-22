@@ -77,7 +77,7 @@ A resolution reports `SPLIT` for a percentage rollout and `TARGETING_MATCH` for 
 
 `PROVIDER_CONFIGURATION_CHANGED` is emitted with the keys of the features that changed: a new version, a feature added, or one deleted or no longer in a full set.
 
-If the connection to FeatureHub stops for good once features have arrived (the API key is rejected, or FeatureHub says the environment is stale), the provider emits `PROVIDER_STALE`, once, and keeps resolving from the last features it received (with a server-evaluated key, only for the context they were fetched for). This also happens if the connection stops with the very first response: initialisation succeeds, and `PROVIDER_STALE` follows `PROVIDER_READY`. If the connection is rejected before any features arrive, initialisation fails as `PROVIDER_FATAL`.
+If the connection to FeatureHub stops for good once features have arrived (the API key is rejected, or FeatureHub says the environment is stale), the provider emits `PROVIDER_STALE`, once (and again after each context change, as OpenFeature then reports it ready), and keeps resolving from the last features it received (with a server-evaluated key, only for the context they were fetched for). This also happens if the connection stops with the very first response: initialisation succeeds, and `PROVIDER_STALE` follows `PROVIDER_READY`. If the connection is rejected before any features arrive, initialisation fails as `PROVIDER_FATAL`.
 
 ## Migrating from the FeatureHub browser SDK
 

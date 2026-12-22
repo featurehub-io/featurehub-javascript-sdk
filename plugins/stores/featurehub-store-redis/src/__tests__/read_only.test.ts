@@ -240,4 +240,33 @@ describe("a store with a read-only config", () => {
     expect(redis.isOpen).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("wins over another store with a higher version, and replaces a feature made again", async () => {
+    redis.hold("1", [feat("ling", 2, "mango")]);
+    const { config, store, values } = start(redis, { refreshTimeout: 1 });
+    await store.init();
+    config
+      .repository()
+      .notify(SSEResultState.Features, [feat("ling", 5, "tofu")], "local-session-store");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(values()).toEqual({ ling: "mango" });
+
+    redis.hold("2", [{ ...feat("ling", 1, "durian"), id: "made-again" }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(values()).toEqual({ ling: "durian" });
+  });
+
+  it("is not left with the config if its Redis URL is invalid", async () => {
+    const config = EdgeFeatureHubConfig.readOnly("lingling/kwong/ling*orm");
+    expect(() => new RedisSessionStoreUrl("localhost:6379", config)).toThrow();
+    expect(() => config.init()).toThrow(InvalidConfigurationError);
+
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    config.forceClose();
+    vi.useRealTimers();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
 });

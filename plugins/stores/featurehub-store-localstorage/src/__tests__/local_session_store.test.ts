@@ -3,6 +3,7 @@ import {
   type FeatureHubConfig,
   type FeatureState,
   FeatureValueType,
+  Readyness,
   SSEResultState,
 } from "featurehub-javascript-core-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -246,6 +247,67 @@ describe("LocalSessionStore", () => {
       store.processUpdate(makeFeature({ id: "f2" }), "polling-service");
       const saved = JSON.parse(storage.getItem(currentUrl)!) as Record<string, FeatureState>;
       expect(Object.keys(saved)).toEqual(["f2"]);
+    });
+  });
+
+  // feature-store.yaml local_storage_store: features evaluated for a context belong to it
+  describe("with features evaluated for a context", () => {
+    const contextConfig = () =>
+      ({
+        ...makeConfig(repo),
+        sendsContext: true,
+      }) as unknown as FeatureHubConfig;
+    const visit = async (header: string) => {
+      repo = new ClientFeatureRepository();
+      new LocalSessionStore(contextConfig(), storage);
+      await repo.contextChanged(header);
+    };
+    const send = async (...features: FeatureState[]) => {
+      repo.notify(SSEResultState.Features, features, "featurehub-edge");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    it("gives a context's features back to that context alone", async () => {
+      await visit("userkey=ling");
+      await send(makeFeature());
+
+      await visit("userkey=orm");
+      expect(repo.readyness).toBe(Readyness.NotReady);
+      expect(repo.feature("banana").exists).toBe(false);
+
+      await visit("userkey=ling");
+      expect(repo.readyness).toBe(Readyness.Ready);
+      expect(repo.getFlag("banana")).toBe(true);
+    });
+
+    it("does not load what was stored without a context", async () => {
+      storage.setItem(FEATURE_URL, JSON.stringify({ f1: makeFeature() }));
+      await visit("userkey=ling");
+      expect(repo.readyness).toBe(Readyness.NotReady);
+    });
+
+    it("stores under the new context once it changes, and waits for its features", async () => {
+      await visit("userkey=orm");
+      await send(makeFeature({ value: false }));
+      await visit("userkey=ling");
+      await send(makeFeature());
+
+      repo.notReady();
+      await repo.contextChanged("userkey=orm");
+      expect(repo.readyness).toBe(Readyness.Stale);
+      await send(makeFeature({ version: 2, value: false }));
+
+      const versions = Array.from({ length: storage.length }, (_, i) => storage.key(i)!)
+        .map((key) => JSON.parse(storage.getItem(key)!).f1.version)
+        .sort();
+      expect(versions).toEqual([1, 2]);
+    });
+
+    it("keeps features that arrive before the context's item is known", async () => {
+      new LocalSessionStore(contextConfig(), storage);
+      const following = repo.contextChanged("userkey=ling");
+      await Promise.all([following, send(makeFeature())]);
+      expect(storage.length).toBe(1);
     });
   });
 });

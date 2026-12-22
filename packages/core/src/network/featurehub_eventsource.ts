@@ -104,6 +104,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
   // the id of the last event received, sent as Last-Event-ID when we reconnect (for this context only)
   private _lastEventId: string | undefined;
+  // an event's features could not be read, so no id is kept until a full set makes up for them
+  private _needsFullSet = false;
   private _byeReceived = false;
   // an event before the short-connection threshold earns a reset of the failures, made once it passes
   private _resetDue = false;
@@ -214,9 +216,11 @@ export class FeatureHubEventSourceClient implements EdgeService {
         try {
           // as the SSE standard's last event ID: an event with no id (Edge's bye) leaves it as it was
           const id = (e as MessageEvent).lastEventId;
-          if (typeof id === "string" && id.length > 0) {
-            this._lastEventId = id;
-          }
+          const holdsFeatures =
+            fName === SSEResultState.Features ||
+            fName === SSEResultState.Feature ||
+            fName === SSEResultState.DeleteFeature;
+          if (!holdsFeatures) this.received(id);
 
           if (fName === SSEResultState.Failure) {
             // FeatureHub will never give us features on this connection
@@ -236,7 +240,11 @@ export class FeatureHubEventSourceClient implements EdgeService {
             return;
           }
 
-          const data = JSON.parse((e as any).data);
+          const data = holdsFeatures
+            ? this.readFeatures(fName, (e as MessageEvent).data)
+            : JSON.parse((e as any).data);
+          if (holdsFeatures) this.received(id);
+
           if (fName === SSEResultState.Config) {
             this.processConfig(data);
           } else {
@@ -258,6 +266,34 @@ export class FeatureHubEventSourceClient implements EdgeService {
     }
 
     this.eventSource.onerror = (e: Event) => this.connectionError(e);
+  }
+
+  private received(id: unknown) {
+    if (!this._needsFullSet && typeof id === "string" && id.length > 0) {
+      this._lastEventId = id;
+    }
+  }
+
+  /**
+   * featurehub-protocol.yaml featurehub_edge.streaming.last_event_id.unreadable_events: sending the id of an event
+   * that could not be read, or of a later one, would tell Edge that we have its change, so it would not come again.
+   */
+  private readFeatures(name: string, text: string): unknown {
+    try {
+      const data: unknown = JSON.parse(text);
+      const isList = Array.isArray(data);
+      if (
+        name === SSEResultState.Features ? !isList : isList || !data || typeof data !== "object"
+      ) {
+        throw new Error(`the data of a ${name} event is not what it should be`);
+      }
+      if (name === SSEResultState.Features) this._needsFullSet = false;
+      return data;
+    } catch (e) {
+      this._lastEventId = undefined;
+      this._needsFullSet = true;
+      throw e;
+    }
   }
 
   private _warnedHeadersNotSent = false;
@@ -450,6 +486,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
       this._contextSha = await contextSha(header, FeatureHubEventSourceClient.contextHash);
       // the last event id belongs to the old context: sending it would get us nothing for the new one
       this._lastEventId = undefined;
+      this._needsFullSet = false;
 
       this.close();
       this.init();
