@@ -52,7 +52,8 @@ A username or password in the URL is used in preference to these. The files are 
 `node` user must be able to read. The server's certificate is always verified.
 
 The service exits if it cannot reach Redis when it starts, so run it with a restart policy, as above. If it loses the
-connection later it reconnects, and its health check fails until it has. If Redis comes back without the
+connection later it reconnects, and its health check fails until it has. The health check also fails
+until FeatureHub has answered, even if Redis already has features. If Redis comes back without the
 features, FeatureHub's next update, whatever it is, writes them all again. Until then Redis has none, though the health
 check passes; restarting the service writes them at once.
 

@@ -30,12 +30,18 @@ const feature = (key, version = 1) => ({
 });
 
 let features = [feature("ling"), feature("orm")];
+let edgeIsUp = true;
 const streams = new Set();
 const event = (type, data) =>
   `id: ${Date.now()}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 const send = (type, data) => streams.forEach((stream) => stream.write(event(type, data)));
 
 const edge = createServer((req, res) => {
+  if (!edgeIsUp) {
+    // not a 503, after which the SDK can wait 30 seconds before it tries again
+    req.socket.destroy();
+    return;
+  }
   if (decodeURIComponent(req.url.split("?")[0]) !== `/features/${apiKey}`) {
     res.writeHead(404).end();
     return;
@@ -71,7 +77,10 @@ const storedBecomes = (expected) =>
 let port;
 const health = async () => (await fetch(`http://127.0.0.1:${port}/`)).status;
 
-async function start() {
+const becomesReady = () =>
+  eventually("the service to be ready", async () => assert.equal(await health(), 200));
+
+async function start(waitUntilReady = true) {
   await docker(
     ...["run", "-d", "--name", name, "--network", name, "--stop-timeout", "10"],
     ...["--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8098"],
@@ -82,7 +91,7 @@ async function start() {
     image,
   );
   port = (await docker("port", name, "8098")).split(":").pop();
-  await eventually("the service to be ready", async () => assert.equal(await health(), 200));
+  if (waitUntilReady) await becomesReady();
 }
 
 async function stop() {
@@ -148,6 +157,18 @@ test("stops cleanly, and removes what was deleted while it was not running", asy
   features = [feature("ling", 3), feature("fiona")];
   await start();
   await storedBecomes(["fiona:1", "ling:3"]);
+});
+
+test("is not ready until it hears from FeatureHub, whatever Redis already holds", async () => {
+  await stop();
+  edgeIsUp = false;
+  await start(false);
+  await eventually("the service to have started", async () => assert.equal(await health(), 503));
+  await sleep(3000); // long enough to have loaded the features in Redis
+  assert.equal(await health(), 503);
+  assert.deepEqual((await stored()).sort(), ["fiona:1", "ling:3"]);
+  edgeIsUp = true;
+  await becomesReady();
 });
 
 test("refuses to start without what it needs", async () => {

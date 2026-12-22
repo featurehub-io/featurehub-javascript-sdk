@@ -57,6 +57,19 @@ const store = new RedisSessionStoreClient(redisOptions(), config, {
   delayInit: true,
 });
 
+// The features that were already in Redis make the config ready, but only FeatureHub's own mean it can be reached
+let heardFromFeatureHub = false;
+config.repository().registerRawUpdateFeatureListener({
+  connected: true,
+  processUpdates(_features, source) {
+    if (source !== "redis-store") heardFromFeatureHub = true;
+  },
+  processUpdate() {},
+  deleteFeature() {},
+  configChanged() {},
+  close() {},
+});
+
 try {
   // before connecting to FeatureHub, so that the store sees the first features
   await store.init();
@@ -68,7 +81,7 @@ try {
 config.init();
 
 const server = createServer((_req, res) => {
-  const healthy = config.readyness === Readyness.Ready && store.connected;
+  const healthy = heardFromFeatureHub && config.readyness === Readyness.Ready && store.connected;
   res
     .writeHead(healthy ? 200 : 503, { "content-type": "text/plain" })
     .end(healthy ? "ok" : "not ready");
