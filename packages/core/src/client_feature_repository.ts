@@ -209,7 +209,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
                   (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
                 );
             } else {
-              if (this._contextChanging && !fromStore) {
+              if (this._contextChanging) {
                 // for the previous context: releasing them would put its values back
                 this.discardHeldUpdates();
               }
@@ -228,8 +228,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               const firstState = !this.hasReceivedInitialState;
               const wasContextChanging = this._contextChanging;
               this.hasReceivedInitialState = true;
-              // a store's are not known to be the new context's, so FeatureHub's are still to come
-              if (!fromStore) this._contextChanging = false;
+              this._contextChanging = false;
+              // a store's features are the new context's too, and as at the start, FeatureHub's first ones replace them
+              if (fromStore && wasContextChanging) this._connectionHasAnswered = false;
 
               const readinessChanged = this.setReadiness(this.readinessAfterFullSet());
               if (firstState || readinessChanged) {

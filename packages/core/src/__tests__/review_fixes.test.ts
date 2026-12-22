@@ -125,14 +125,24 @@ describe("catch-and-release", () => {
     expect(repo.getString("ling")).toBe("live");
   });
 
-  it("does not hold a new context's features because a store's came first", () => {
+  it("takes a store's features for the new context's, until FeatureHub's replace them", async () => {
     const repo = new ClientFeatureRepository();
     repo.notify(SSEResultState.Features, [feat("1", 1, "ling's")], "polling");
     repo.catchAndReleaseMode = true;
+    repo.notify(SSEResultState.Feature, feat("1", 5, "ling's, held"), "streaming");
     repo.notReady();
-    repo.notify(SSEResultState.Features, [feat("1", 1, "ling's")], "local-session-store");
-    repo.notify(SSEResultState.Features, [feat("1", 2, "orm's")], "polling");
+    repo.notify(SSEResultState.Features, [feat("1", 2, "orm's, stored")], "local-session-store");
+    expect(repo.readyness).toBe(Readyness.Ready);
+    await repo.release();
+    expect(repo.getString("ling")).toBe("orm's, stored");
+
+    repo.catchAndReleaseMode = true;
+    const listener = vi.fn();
+    repo.addPostLoadNewFeatureStateAvailableListener(listener);
+    listener.mockClear();
+    repo.notify(SSEResultState.Features, [feat("1", 3, "orm's")], "polling");
     expect(repo.getString("ling")).toBe("orm's");
+    expect(listener).toHaveBeenCalledOnce();
   });
 
   it("tells the listeners of a store's update that it does not hold", () => {
