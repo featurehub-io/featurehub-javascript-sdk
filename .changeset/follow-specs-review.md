@@ -1,0 +1,39 @@
+---
+"featurehub-javascript-core-sdk": minor
+"featurehub-javascript-client-sdk": patch
+"featurehub-javascript-node-sdk": minor
+"featurehub-store-redis": minor
+"featurehub-openfeature-common": patch
+"featurehub-openfeature-web-sdk": patch
+---
+
+Follows FeatureHub protocol 1.6.0, feature store 1.5.0, rollout strategies 2.1.0 and feature snapshot protocol 2.2.0:
+
+**One context's values are no longer given to another**
+
+- `LocalSessionStore` keeps the features of each context apart when the API key is server-evaluated.
+- `build()` for a context whose features are still being fetched waits for them, where it used to return at once. If fetching them failed, calling it again fetches them again.
+- With catch-and-release, changing the context discards the updates held for the previous one.
+- `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
+
+**Features**
+
+- A feature deleted and made again with the same key replaces the old one. It kept its old value until its version passed the old feature's.
+- After a streaming event that cannot be read, Node reconnects without a `Last-Event-ID`, so that the lost change arrives.
+- The snapshot client is ready again after going back to a context when another's request failed.
+- With catch-and-release, FeatureHub's first features are applied at once, even if a store supplied some before them.
+- With catch-and-release, listeners are told of a store's updates that are applied at once.
+- The OpenFeature web provider emits `PROVIDER_CONFIGURATION_CHANGED` when a context's features arrive after the change timed out, and stays `STALE` after a context change once the connection has stopped for good.
+
+**Rollout strategies**
+
+- Dates that do not exist, such as `2020-02-30`, are not dates. They were taken for another day.
+- An attribute of a type the SDK does not know does not match. Reading the feature used to throw.
+
+**Redis store**
+
+- With a read-only config, Redis's features always win over another store's.
+- It refuses a config with several API keys, as they are different environments.
+- `refreshTimeout` must be more than 0, and `retryUpdateCount: 0` means a single attempt. It used to stop the store loading and disconnecting.
+- A read-only config needs an API key that names its environment, and takes only one.
+- An invalid Redis URL no longer leaves an unusable store with a read-only config.

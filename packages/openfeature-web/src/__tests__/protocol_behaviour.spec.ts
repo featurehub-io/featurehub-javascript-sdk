@@ -122,6 +122,21 @@ describe("FeatureHubWebProvider against the FeatureHub SDK's protocol behaviour"
     expect(details.errorCode).toBeUndefined();
   });
 
+  it("is still STALE after a context change once the connection has stopped", async () => {
+    const t = setup([feature("omu&co")]);
+    await t.start();
+    t.repo().notify(SSEResultState.Failure, null, "test");
+    await tick();
+
+    try {
+      await OpenFeature.setContext({ targetingKey: "orm" });
+      await tick();
+      expect(t.client.providerStatus).toBe(ProviderStatus.STALE);
+    } finally {
+      await OpenFeature.setContext({});
+    }
+  });
+
   it("fails initialisation on an initial context it cannot use, leaving no connection behind", async () => {
     const t = setup([feature("omu&co")]);
     await OpenFeature.setContext({ targetingKey: "lingling", shop: { name: "omu&co" } as never });
@@ -341,5 +356,61 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
     expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
     expect(t.edge.headers).toEqual(["userkey=lingling"]);
     expect(t.events).toEqual([]);
+  });
+});
+
+describe("a context change whose features arrive late", () => {
+  afterEach(async () => {
+    await OpenFeature.clearProviders();
+  });
+
+  it("reports the flags changed, though no version has, and only when it was late", async () => {
+    const domain = "omu-co-late";
+    let repo!: InternalFeatureRepository;
+    const answer = (value: string) =>
+      repo.notify(SSEResultState.Features, [feature(value)], "test");
+    let asked = 0;
+    const provider = new FeatureHubWebProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server-key",
+      waitForReadyMs: 60,
+      configFactory: (options) => {
+        const config = new EdgeFeatureHubConfig(options.host, options.apiKey);
+        config.edgeServiceProvider((r) => {
+          repo = r;
+          return {
+            contextChange: async () => {
+              if (asked++ === 0) answer("mango");
+            },
+            clientEvaluated: () => false,
+            requiresReplacementOnHeaderChange: () => false,
+            close: () => {},
+            poll: () => Promise.resolve(),
+          };
+        });
+        return config;
+      },
+    });
+    const client = OpenFeature.getClient(domain);
+    const changed: unknown[] = [];
+    client.addHandler(ProviderEvents.ConfigurationChanged, (e) => changed.push(e?.flagsChanged));
+    await OpenFeature.setProviderAndWait(domain, provider);
+
+    await OpenFeature.setContext(domain, { targetingKey: "orm" });
+    expect(client.getStringDetails("kwong_pastry", "chago").errorCode).toBe(
+      ErrorCode.PROVIDER_NOT_READY,
+    );
+    expect(changed).toEqual([]);
+    answer("durian");
+    await tick();
+    expect(changed).toEqual([["kwong_pastry"]]);
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe("durian");
+
+    const inTime = OpenFeature.setContext(domain, { targetingKey: "fiona" });
+    await tick();
+    answer("tofu");
+    await inTime;
+    await tick();
+    expect(changed.length).toBe(1);
   });
 });

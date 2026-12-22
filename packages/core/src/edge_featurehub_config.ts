@@ -112,6 +112,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private readonly _url: string;
   private _repository: InternalFeatureRepository | undefined;
   private _edgeService: EdgeServiceProvider | undefined;
+  // the edge service provider was given to us
+  private _ownEdgeService = false;
   private _edgeServices: Array<EdgeService> = [];
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
@@ -172,6 +174,13 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
         throw new InvalidConfigurationError(
           "read-only mode needs a client-evaluated API key (one containing a *): the features of a " +
             "server-evaluated one are for a single context, so they cannot be shared in a store",
+        );
+      }
+      const parts = apiKey.split("/");
+      if (parts.length < 2 || !(parts.length === 2 ? parts[0] : parts[1])) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs an API key that names its environment (<environment id>/<key>), as the store's " +
+            "features are kept by environment",
         );
       }
 
@@ -275,6 +284,11 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   public apiKey(apiKey: string): FeatureHubConfig {
+    if (this._readOnly) {
+      throw new InvalidConfigurationError(
+        "read-only mode takes one API key, as the store holds one environment's features",
+      );
+    }
     this._apiKeys.push(apiKey);
     return this;
   }
@@ -289,6 +303,11 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
   getHost(): string {
     return this._host;
+  }
+
+  get sendsContext(): boolean {
+    // with no connection the features come from stores, unless there is a transport of the application's own
+    return !this._clientEval && (!this._noopMode || this._ownEdgeService);
   }
 
   get isReadOnly(): boolean {
@@ -498,6 +517,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     if (this._isClosed) throw new ConfigurationClosedError("edgeServiceProvider");
     if (edgeServ != null) {
       this._edgeService = edgeServ;
+      this._ownEdgeService = true;
     } else if (this._edgeService == null) {
       this._edgeService = this._noopMode
         ? noopEdgeServiceProvider

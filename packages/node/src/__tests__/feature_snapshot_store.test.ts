@@ -486,3 +486,26 @@ describe("the snapshot handler", () => {
     );
   });
 });
+
+// feature-snapshot-protocol.yaml server.snapshot_store.attach.refuse_when
+describe("a snapshot store fed by another snapshot server", () => {
+  const start = async (sendContext: boolean) => {
+    const config = featureSnapshotConfig({
+      url: "http://localhost/features",
+      sendContext,
+      intervalMs: 0,
+      fetch: (async () =>
+        new Response(JSON.stringify({ features: [f1()] }))) as unknown as typeof fetch,
+    });
+    const store = new FeatureSnapshotStore(config);
+    await config.context({}).userKey("ling").build();
+    await config.waitForReady(1000);
+    await tick();
+    return store;
+  };
+
+  it("refuses features evaluated for one context, and serves those that are not", async () => {
+    expect((await start(false)).ready).toBe(true);
+    expect((await start(true)).ready).toBe(false);
+  });
+});

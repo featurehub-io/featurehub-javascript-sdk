@@ -54,8 +54,7 @@ export interface MatcherRepository {
 
 type BaseContextAttribute = string | number | boolean | Date;
 
-// @ts-expect-error - This is a fallback matcher
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
+// for a type this SDK does not know, which FeatureHub may have added since (rollout-strategies.yaml matchers.unknown)
 class FallthroughMatcher implements StrategyMatcher {
   match(_suppliedValue: BaseContextAttribute, _attr: FeatureRolloutStrategyAttribute): boolean {
     return false;
@@ -146,6 +145,32 @@ class StringMatcher implements StrategyMatcher {
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
 const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i;
 
+// year, month, day, hour, minute, second, offset hours and offset minutes
+const DATE_TIME_PARTS =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?[^Z+-]*(?:Z|[+-](\d{2}):?(\d{2}))?)?$/;
+
+/** Date rolls 2020-02-30 over to 1 March, and takes 24:00 (rollout-strategies.yaml matchers.iso_date_time.real) */
+function isRealDateTime(text: string): boolean {
+  const parts = DATE_TIME_PARTS.exec(text);
+  if (!parts) return false;
+
+  const [year, month, day, hour, minute, second, offsetHour, offsetMinute] = parts
+    .slice(1)
+    .map((p) => Number(p ?? 0)) as [number, number, number, number, number, number, number, number];
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+
+  return (
+    day >= 1 &&
+    day <= days &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59 &&
+    offsetHour <= 23 &&
+    offsetMinute <= 59
+  );
+}
+
 /**
  * A date-time, read strictly and always as UTC (rollout-strategies.yaml matchers.iso_date_time): a Date as it
  * is, or a string that is an ISO-8601 date or date-time. A date alone is midnight UTC, and a date-time without
@@ -162,7 +187,7 @@ export function parseUtcDateTime(value: unknown): Date | undefined {
   }
 
   let text = value.trim().toUpperCase();
-  if (!ISO_DATE_TIME.test(text)) {
+  if (!ISO_DATE_TIME.test(text) || !isRealDateTime(text)) {
     return undefined;
   }
 
@@ -418,6 +443,8 @@ export class MatcherRegistry implements MatcherRepository {
         return new BooleanMatcher();
       case RolloutStrategyFieldType.IpAddress:
         return new IPNetworkMatcher();
+      default:
+        return new FallthroughMatcher();
     }
   }
 }

@@ -216,11 +216,14 @@ export class FeatureSnapshotStore implements RawUpdateFeatureListener {
   }
 
   private attach() {
-    if (this._config.getApiKeys().length > 0 && !this._config.clientEvaluated()) {
+    if (
+      this._config.sendsContext ??
+      (this._config.getApiKeys().length > 0 && !this._config.clientEvaluated())
+    ) {
       fhLog.error(
         "[featurehubsdk] FeatureSnapshotStore: refusing to attach - a snapshot server must connect to " +
-          "FeatureHub with a client-evaluated API key (one containing *): with a server-evaluated key every " +
-          "client would get the server's own context's values",
+          "FeatureHub with a client-evaluated API key (one containing *), or to another snapshot server without " +
+          "sending the context: otherwise every client would get the server's own context's values",
       );
       return;
     }

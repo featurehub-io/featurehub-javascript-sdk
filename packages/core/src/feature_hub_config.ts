@@ -204,6 +204,12 @@ export interface FeatureHubConfig {
   hostQuery?(): string;
 
   /**
+   * The features' source is told the context and evaluates them for it, so those held are one context's: a
+   * server-evaluated key, or a snapshot server that is sent the context. They must not be shared with others.
+   */
+  readonly sendsContext?: boolean;
+
+  /**
    * The features come from a shared store alone, which is only read, and there is no connection to FeatureHub
    * (feature-store.yaml read_only).
    */

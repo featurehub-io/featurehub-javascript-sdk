@@ -102,6 +102,8 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   // an ETag belongs to the exact request URL it was fetched for (and so to its context)
   private _etag: { url: string; etag: string } | undefined;
   private _started = false;
+  // the features of the context in _requestUrl have arrived
+  private _contextHeld = false;
   private _dead = false;
   private _closed = false;
   private _nextAllowed = 0;
@@ -139,13 +141,20 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     }
 
     const url = snapshotRequestUrl(this._baseUrl, attributes);
-    if (this._started && url === this._requestUrl) {
-      return;
+    if (url !== this._requestUrl) {
+      this._requestUrl = url;
+      this._contextHeld = false;
+      // a 304 would leave the repository waiting for the context's features, even if they were the last fetched
+      this._etag = undefined;
     }
 
-    this._requestUrl = url;
+    // featurehub-protocol.yaml polling_transport.context_changed.same_context: asked again for the same context, wait
+    // for the request being made, and make another if it failed
+    while (this._inFlight && !this._contextHeld) {
+      await this._inFlight;
+    }
     // a new context is fetched at once
-    await this.request(true);
+    if (!this._contextHeld) await this.request(true);
   }
 
   async poll(fromUsage?: boolean): Promise<void> {
@@ -269,6 +278,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
         (snapshot.sha === undefined ? undefined : `"${snapshot.sha}"`);
       this._etag = etag === undefined ? undefined : { url, etag };
       this._nextAllowed = this.freshUntil(started);
+      this._contextHeld = true;
       this._repository.notify(SSEResultState.Features, snapshot.features, SOURCE);
     } catch (e) {
       // retried by the next poll (or, passively, the next evaluation)

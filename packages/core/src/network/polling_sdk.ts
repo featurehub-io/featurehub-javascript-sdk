@@ -412,6 +412,10 @@ export class FeatureHubPollingClient implements EdgeService {
   private _startable: boolean;
   private readonly _config: FeatureHubConfig;
   private _xHeader: string | undefined;
+  // the features of the context in _xHeader have arrived
+  private _contextHeld = false;
+  // the request for them
+  private _contextRequest: Promise<void> | undefined;
   private _currentTimer: ReturnType<typeof setTimeout> | undefined;
   private _whenPollingCacheExpires: number;
   private _closed = false;
@@ -463,27 +467,44 @@ export class FeatureHubPollingClient implements EdgeService {
   }
 
   public async contextChange(header: string): Promise<void> {
-    if (!this._config.clientEvaluated()) {
-      if (this._xHeader !== header) {
-        this._xHeader = header;
+    if (this._config.clientEvaluated()) return;
 
-        if (this._closed) {
-          return this.fetchOnceWhileClosed(header);
-        }
-
-        this._initService();
-
-        if (this._pollingService) {
-          await this._pollingService.attributeHeader(header);
-        }
-
-        return new Promise<void>((resolve, reject) => {
-          this._pollFunc(resolve, reject);
-        });
-      }
+    if (this._xHeader !== header) {
+      this._xHeader = header;
+      this._contextHeld = false;
+      this._contextRequest = undefined;
     }
 
-    return new Promise<void>((resolve) => resolve());
+    // featurehub-protocol.yaml polling_transport.context_changed.same_context: asked again for the same context, wait
+    // for the request being made, and make another if it failed
+    if (this._contextHeld) return;
+
+    if (this._contextRequest === undefined) {
+      const request = this.fetchContext(header).finally(() => {
+        if (this._contextRequest === request) this._contextRequest = undefined;
+      });
+      this._contextRequest = request;
+    }
+
+    return this._contextRequest;
+  }
+
+  private async fetchContext(header: string): Promise<void> {
+    if (this._closed) {
+      return this.fetchOnceWhileClosed(header);
+    }
+
+    this._initService();
+
+    if (this._pollingService) {
+      await this._pollingService.attributeHeader(header);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      this._pollFunc(resolve, reject);
+    });
+
+    if (!this._closed && this._xHeader === header) this._contextHeld = true;
   }
 
   /**
@@ -751,6 +772,8 @@ export class FeatureHubPollingClient implements EdgeService {
       });
     });
 
+    // a response for an earlier context never gets here
+    this._contextHeld = true;
     this._repository.notify(SSEResultState.Features, features, "polling-service");
   }
 }

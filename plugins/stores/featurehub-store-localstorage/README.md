@@ -20,6 +20,10 @@ connection has been established.
 repository. It uses the feature URL as the storage key, so each environment's state is stored
 separately.
 
+With a server-evaluated API key, FeatureHub evaluates the features for one context, such as the signed-in user. Each
+context's features are then stored apart, and a page load only gets back those of its own context. They are loaded once
+the context is built, not on construction.
+
 **On construction** — if the storage key already contains feature data from a previous session
 or page load, it is parsed and loaded into the repository immediately. Consumers can read feature
 values right away without waiting for a network round-trip.

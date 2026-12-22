@@ -291,6 +291,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   async build(): Promise<ClientContext> {
     try {
       const newHeader = xFeatureHubHeader(this.attributes);
+      let followed: Promise<void> | undefined;
 
       if (newHeader !== this._xHeader) {
         this._xHeader = newHeader;
@@ -303,15 +304,19 @@ export class ServerEvalFeatureContext extends BaseClientContext {
           this._currentEdge.close();
           this._currentEdge = undefined;
         }
+
+        followed = this._repository.contextChanged?.(newHeader);
       }
 
       if (this._currentEdge === undefined) {
         this._currentEdge = this._edgeServiceSupplier();
       }
 
-      if (this._currentEdge !== undefined) {
-        await this._currentEdge.contextChange(this._xHeader, this.attributes);
-      }
+      // asked at once, so that an answer for the previous context is not taken for this one's
+      await Promise.all([
+        this._currentEdge?.contextChange(this._xHeader, this.attributes),
+        followed,
+      ]);
     } catch (e) {
       if (e) {
         fhLog.error("Failed to connect to FeatureHHub Edge to refresh context", e);

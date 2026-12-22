@@ -10,6 +10,18 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   notReady(): void;
 
   /**
+   * Called with the x-featurehub header of a server-evaluated key's new context, so that a store that keeps the
+   * features of each context apart can follow it. It never fails.
+   */
+  contextChanged?(header: string): Promise<void>;
+
+  /**
+   * The source of the shared store that supplies every feature in read-only mode: its full sets replace what is held,
+   * whatever the versions (feature-store.yaml read_only.repository.full_sets).
+   */
+  onlySource?: string | undefined;
+
+  /**
    * The source says the environment is stale and will send no further updates (a 236 when polling,
    * edge.stale when streaming). Readiness goes from Ready to Stale and stays there.
    */

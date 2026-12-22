@@ -7,6 +7,7 @@ import {
   type FeatureHubConfig,
   type FeatureState,
   FeatureValueType,
+  InvalidConfigurationError,
   SSEResultState,
 } from "featurehub-javascript-core-sdk";
 import { WatchError } from "redis";
@@ -1304,5 +1305,64 @@ describe("RedisSessionStore", () => {
       expect(redis.store.has(`myapp_${ENV_ID}`)).toBe(true);
       store.close();
     });
+  });
+});
+
+describe("RedisSessionStore settings", () => {
+  const start = (
+    options: { retryUpdateCount?: number; refreshTimeout?: number } = {},
+    apiKeys = ["key*"],
+  ) => {
+    const redis = new FakeRedis();
+    const features = [feat()];
+    redis.store.set(`featurehub_${ENV_ID}`, JSON.stringify(features));
+    redis.store.set(`featurehub_${ENV_ID}_sha`, computeSha(features));
+    const repo = new ClientFeatureRepository();
+    const store = new RedisSessionStoreUrl("redis://unused", makeConfig(repo, { apiKeys }), {
+      ...options,
+      delayInit: true,
+    });
+    (store as unknown as { _client: FakeRedis })._client = redis;
+    return { redis, repo, store, apiKeys };
+  };
+
+  it("loads, writes and disconnects with no retries", async () => {
+    const { redis, repo, store } = start({ retryUpdateCount: 0 });
+    await store.init();
+    expect(repo.getFlag("flag")).toBe(true);
+
+    repo.notify(SSEResultState.Features, [feat({ version: 2 })], "polling");
+    await flushAsync();
+    expect(JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!)[0].version).toBe(2);
+
+    store.close();
+    await flushAsync();
+    expect(redis.isOpen).toBe(false);
+  });
+
+  it.each([0, -1, NaN])("refuses a refreshTimeout of %s", (refreshTimeout) => {
+    expect(() => start({ refreshTimeout })).toThrow(InvalidConfigurationError);
+  });
+
+  it("does not refresh without pause when refreshTimeout is longer than a timer can be", async () => {
+    const setTimer = vi.spyOn(globalThis, "setInterval");
+    const { store } = start({ refreshTimeout: 1e9 });
+    await store.init();
+    expect(setTimer.mock.calls.at(-1)![1]).toBe(2 ** 31 - 1);
+    setTimer.mockRestore();
+    store.close();
+  });
+
+  it("refuses several API keys, given before or while it connects", async () => {
+    const before = start({}, ["env-abc/ling*", "env-orm/orm*"]);
+    await before.store.init();
+    expect([before.redis.isOpen, before.repo.getFlag("flag")]).toEqual([false, undefined]);
+
+    const during = start();
+    const attached = during.store.init();
+    during.apiKeys.push("env-orm/orm*");
+    await attached;
+    await flushAsync();
+    expect([during.redis.isOpen, during.repo.getFlag("flag")]).toEqual([false, undefined]);
   });
 });
