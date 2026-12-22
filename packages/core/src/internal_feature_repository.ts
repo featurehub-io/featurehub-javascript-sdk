@@ -22,6 +22,12 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   onlySource?: string | undefined;
 
   /**
+   * Called when the value of a feature that is not held is read. There is no value to record the usage of, but with
+   * passive polling only a read asks FeatureHub for features, the first ones included.
+   */
+  absentFeatureRead?: (() => void) | undefined;
+
+  /**
    * The source says the environment is stale and will send no further updates (a 236 when polling,
    * edge.stale when streaming). Readiness goes from Ready to Stale and stays there.
    */

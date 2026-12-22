@@ -262,6 +262,7 @@ export class FeatureStateBaseHolder implements FeatureStateHolder {
 
   public internalGetValue(triggerUsage = true): EvaluatedFeature | undefined {
     const fs = this.featureState();
+    if (triggerUsage && !fs) this._repo.absentFeatureRead?.();
     const [intercepted, interceptValue] = this._repo.valueInterceptorMatched(this._key, fs);
 
     if (intercepted) {

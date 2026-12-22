@@ -176,6 +176,7 @@ function replaces(held: FeatureState | undefined, incoming: FeatureState): boole
     held.id === incoming.id &&
     held.type === incoming.type &&
     (held.v ?? null) === (incoming.v ?? null) &&
+    (held.l === true) === (incoming.l === true) &&
     JSON.stringify(held.value) === JSON.stringify(incoming.value)
   );
 }

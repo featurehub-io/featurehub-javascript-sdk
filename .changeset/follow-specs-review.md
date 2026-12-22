@@ -5,9 +5,10 @@
 "featurehub-store-redis": minor
 "featurehub-openfeature-common": patch
 "featurehub-openfeature-web-sdk": patch
+"featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.6.0, feature store 1.5.0, rollout strategies 2.1.0 and feature snapshot protocol 2.2.0:
+Follows FeatureHub protocol 1.7.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.2.1:
 
 **One context's values are no longer given to another**
 
@@ -21,6 +22,12 @@ Follows FeatureHub protocol 1.6.0, feature store 1.5.0, rollout strategies 2.1.0
 - A feature deleted and made again with the same key replaces the old one. It kept its old value until its version passed the old feature's.
 - After a streaming event that cannot be read, Node reconnects without a `Last-Event-ID`, so that the lost change arrives.
 - The snapshot client is ready again after going back to a context when another's request failed.
+- A late delete of a feature no longer removes another made since with the same key, and a delete discards an update held back by catch-and-release for the feature.
+- With passive polling, a refresh that fails after features have arrived is logged. The rejection was unhandled, which ended a Node process.
+- With passive polling, reading a feature that is not held asks FeatureHub for features, at most once an interval, in the OpenFeature providers too. After a failed first request nothing asked again, so every feature stayed without a value.
+- `FeatureSnapshotStore` follows a change of only a feature's lock.
+- The OpenFeature providers emit `PROVIDER_CONFIGURATION_CHANGED` when a feature's value or lock changes without a new version, as a date rule does with a server-evaluated key.
+- Building a context after its config is closed no longer connects to FeatureHub again.
 - With catch-and-release, FeatureHub's first features are applied at once, even if a store supplied some before them.
 - With catch-and-release, listeners are told of a store's updates that are applied at once.
 - The OpenFeature web provider emits `PROVIDER_CONFIGURATION_CHANGED` when a context's features arrive after the change timed out, and stays `STALE` after a context change once the connection has stopped for good.

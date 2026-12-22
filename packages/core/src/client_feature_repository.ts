@@ -68,6 +68,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
 
   /** see InternalFeatureRepository.onlySource */
   public onlySource: string | undefined;
+  /** see InternalFeatureRepository.absentFeatureRead */
+  public absentFeatureRead: (() => void) | undefined;
   private _newFeatureStateAvailableListeners: Map<
     number,
     PostLoadNewFeatureStateAvailableListener
@@ -153,6 +155,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
         case SSEResultState.Bye: // do nothing, we expect a reconnection shortly
           break;
         case SSEResultState.DeleteFeature:
+          this.deleteHeldUpdate(data as FeatureState);
           this.deleteFeature(data as FeatureState);
           this._rawUpdateListeners
             .values()
@@ -734,8 +737,29 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     return holder.setFeatureState(fs);
   }
 
+  /** A delete is of the feature with its id, as another may have been made with the key since; with no id, of its key */
+  private static isDeleted(held: FeatureState | undefined, deleted: FeatureState): boolean {
+    if (!held) return false;
+    return held.id && deleted.id ? held.id === deleted.id : held.key === deleted.key;
+  }
+
+  /** releasing an update held back for a deleted feature would bring the feature back */
+  private deleteHeldUpdate(deleted: FeatureState) {
+    for (const [id, held] of this._catchReleaseStates) {
+      if (
+        ClientFeatureRepository.isDeleted(held, deleted) &&
+        (!deleted.version || deleted.version >= held.version!)
+      ) {
+        this._catchReleaseStates.delete(id);
+        this._catchReleaseReplaces.delete(id);
+      }
+    }
+  }
+
   private deleteFeature(featureState: FeatureState) {
-    const holder = this.features.get(featureState.key);
+    const holder = [...this.features.values()].find((h) =>
+      ClientFeatureRepository.isDeleted(h.getFeatureState(), featureState),
+    );
 
     // because of parallelism we can receive retired features after they have been unretired
     // so we need to check their versions. An actual deleted feature however will have a version of 0

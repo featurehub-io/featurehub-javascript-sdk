@@ -141,3 +141,42 @@ describe("if a feature is deleted it becomes undefined", () => {
     expect(repo.getFeatureState("banana").isSet()).toBe(true);
   });
 });
+
+// featurehub-protocol.yaml repository.notifications.deleteFeature
+describe("which feature a delete is of", () => {
+  const pastry = (id: string, version: number, value: string) =>
+    ({ id, key: "kwong-pastry", version, type: FeatureValueType.String, value }) as FeatureState;
+  const holding = (...features: FeatureState[]) => {
+    const repo = new ClientFeatureRepository();
+    repo.notify(SSEResultState.Features, features, "test");
+    return repo;
+  };
+
+  it("is not another made since with the same key", () => {
+    const repo = holding(pastry("durian", 1, "made again"));
+    repo.notify(SSEResultState.DeleteFeature, pastry("mango", 9, "old"), "test");
+    expect(repo.getString("kwong-pastry")).toBe("made again");
+  });
+
+  it("is the one with its id, with no key, or the one with its key, with no id", () => {
+    for (const deleted of [{ id: "mango" }, { key: "kwong-pastry" }]) {
+      const repo = holding(pastry("mango", 1, "old"));
+      repo.notify(SSEResultState.DeleteFeature, deleted, "test");
+      expect(repo.feature("kwong-pastry").exists).toBe(false);
+    }
+  });
+
+  it("discards an update held for it, and not one held for another", async () => {
+    for (const [id, released] of [
+      ["mango", undefined],
+      ["durian", "held"],
+    ]) {
+      const repo = holding(pastry("mango", 1, "old"));
+      repo.catchAndReleaseMode = true;
+      repo.notify(SSEResultState.Feature, pastry("mango", 2, "held"), "test");
+      repo.notify(SSEResultState.DeleteFeature, { id, key: "kwong-pastry", version: 0 }, "test");
+      await repo.release();
+      expect(repo.getString("kwong-pastry")).toBe(released);
+    }
+  });
+});

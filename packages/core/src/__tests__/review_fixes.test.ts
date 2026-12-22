@@ -211,6 +211,31 @@ describe("strategy attributes", () => {
     },
   );
 
+  it.each(["a++", "(", "[z-a]"])("match the valid patterns beside an invalid one (%s)", (bad) => {
+    for (const values of [
+      [bad, "^orm$"],
+      ["^orm$", bad],
+    ]) {
+      expect(matches({ conditional: "REGEX", type: "STRING", values }, "orm")).toBe(true);
+    }
+  });
+
+  // rollout-strategies.yaml mixed_ip_vectors
+  it.each(["2001:db8::/32", "10.0.0.0/33", "kwong"])(
+    "with an invalid block (%s) still match the valid ones, and exclude nothing",
+    (invalid) => {
+      for (const values of [
+        [invalid, "10.0.0.0/8"],
+        ["10.0.0.0/8", invalid],
+      ]) {
+        const ip = (conditional: string, supplied: string) =>
+          matches({ conditional, type: "IP_ADDRESS", values }, supplied);
+        expect([ip("EQUALS", "10.1.1.1"), ip("INCLUDES", "10.1.1.1")]).toEqual([true, true]);
+        expect([ip("NOT_EQUALS", "8.8.8.8"), ip("EXCLUDES", "8.8.8.8")]).toEqual([false, false]);
+      }
+    },
+  );
+
   it.each([
     ["^[\\w-\\.]+$", "kwong-pastry.co"],
     ["^[\\w-.]+$", "kwong-pastry.co"],
@@ -455,5 +480,103 @@ describe("a listener that follows the context", () => {
     const late = follower();
     config.repository().registerRawUpdateFeatureListener(late);
     expect(late.contextChanged.mock.calls).toEqual([["userkey=ling"]]);
+  });
+});
+
+it("asks again with passive polling when a feature that is not held is read, until closed", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/kwong/ling*orm");
+  const poll = vi.fn(() => Promise.resolve());
+  config.edgeServiceProvider(() => ({ ...noEdge, poll }) as EdgeService);
+  config.restPassive();
+  config.init();
+  const context = config.context({});
+  const read = async () => {
+    poll.mockClear();
+    context.getString("ling");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return poll.mock.calls.length > 0;
+  };
+  expect(await read()).toBe(true);
+
+  config.restActive();
+  expect(await read()).toBe(false);
+
+  config.restPassive();
+  config.forceClose();
+  expect(await read()).toBe(false);
+});
+
+it("keeps the features held, with no unhandled rejection, when a refresh from usage fails", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/kwong/ling*orm");
+  let failing: () => Promise<void> = () => Promise.resolve();
+  config.restPassive();
+  config.edgeServiceProvider(() => ({ ...noEdge, poll: () => failing() }) as EdgeService);
+  config.init();
+  config.repository().notify(SSEResultState.Features, [feat("1", 1, "mango")], "test");
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  try {
+    for (const poll of [
+      () => Promise.reject(new Error("503")),
+      () => {
+        throw new Error("chago");
+      },
+    ]) {
+      failing = poll;
+      expect(config.context({}).getString("ling")).toBe("mango");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", unhandled);
+    config.forceClose();
+  }
+});
+
+// featurehub-protocol.yaml transport.one_connection
+describe("once the config is closed, nothing connects", () => {
+  const eventSourceProvider = FeatureHubEventSourceClient.eventSourceProvider;
+  const pollingProvider = FeatureHubPollingClient.pollingClientProvider;
+  afterEach(() => {
+    FeatureHubEventSourceClient.eventSourceProvider = eventSourceProvider;
+    FeatureHubPollingClient.pollingClientProvider = pollingProvider;
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["streaming", "ling*orm"],
+    ["streaming", "server-key"],
+    ["restActive", "ling*orm"],
+    ["restActive", "server-key"],
+    ["restPassive", "server-key"],
+  ] as const)("%s, %s", async (mode, key) => {
+    let connections = 0;
+    FeatureHubEventSourceClient.eventSourceProvider = () => {
+      connections++;
+      return { addEventListener: () => {}, close: () => {} } as never;
+    };
+    class Poller extends PollingBase {
+      constructor(...[options, url, frequency, callback]: Parameters<PollingClientProvider>) {
+        super(url, frequency, webCryptoHexHash, options, callback);
+      }
+    }
+    FeatureHubPollingClient.pollingClientProvider = (...args) => new Poller(...args);
+    vi.stubGlobal("fetch", async () => {
+      connections++;
+      return new Response("[]");
+    });
+
+    const config = new EdgeFeatureHubConfig("http://localhost", `default/kwong/${key}`);
+    mode === "streaming" ? config.streaming() : config[mode](5000);
+    const context = config.context({}).userKey("ling");
+    await context.build();
+    await vi.waitFor(() => expect(connections).toBeGreaterThan(0));
+
+    config.forceClose();
+    connections = 0;
+    context.getString("ling");
+    await context.userKey("orm").build();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(connections).toBe(0);
   });
 });

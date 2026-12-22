@@ -109,7 +109,7 @@ client.track("checkout-complete", { targetingKey: "user-123" }, { value: 99.95, 
 
 ## Events
 
-`PROVIDER_CONFIGURATION_CHANGED` is emitted with the keys of the features that changed: a new version, a feature added, or one deleted or no longer in a full set.
+`PROVIDER_CONFIGURATION_CHANGED` is emitted with the keys of the features that changed: a new version, value or lock, a feature added, or one deleted or no longer in a full set.
 
 If the connection to FeatureHub stops for good once features have arrived (the API key is rejected, or FeatureHub says the environment is stale), the provider emits `PROVIDER_STALE`, once, and keeps resolving from the last features it received. This also happens if the connection stops with the very first response: initialisation succeeds, and `PROVIDER_STALE` follows `PROVIDER_READY`. If the connection is rejected before any features arrive, initialisation fails as `PROVIDER_FATAL`. With a server-evaluated key those features serve only the context they were fetched for: any other gets `PROVIDER_NOT_READY`. A context change emits no event.
 

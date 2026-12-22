@@ -373,3 +373,63 @@ describe("provider lifecycle across a failed start and a restart", () => {
     expect(provider.events()).toEqual(["PROVIDER_STALE"]);
   });
 });
+
+// featurehub-protocol.yaml providers.events
+describe("which changes are reported", () => {
+  const pastry = (more: object = {}) =>
+    ({
+      id: "mango",
+      key: "kwong-pastry",
+      version: 3,
+      type: "STRING",
+      value: "tofu",
+      l: false,
+      ...more,
+    }) as FeatureState;
+
+  const started = async (...features: FeatureState[]) => {
+    const fake = new FakeConfig();
+    const provider = new TestProvider(fake);
+    provider.start();
+    await provider.readyUp();
+    fake.listener!.processUpdates(features, "featurehub-edge");
+    return { provider, listener: fake.listener! };
+  };
+
+  it.each([
+    { value: "char-siu" },
+    { l: true },
+    { v: "strategy-ling" },
+    { type: "JSON" },
+    { id: "x" },
+  ])("includes %j with the same version, once", async (change) => {
+    const { provider, listener } = await started(pastry());
+    listener.processUpdates([pastry(change)], "featurehub-edge");
+    listener.processUpdates([pastry(change)], "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it("does not include an absent lock or value for false or null", async () => {
+    const { provider, listener } = await started(pastry({ value: null }));
+    listener.processUpdates([pastry({ value: undefined, l: undefined })], "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
+  });
+
+  it("does not include what the repository does not apply", async () => {
+    const { provider, listener } = await started(pastry());
+    listener.processUpdate(pastry({ version: 2, value: "old" }), "featurehub-edge");
+    listener.processUpdates([pastry({ id: "x", version: 1 })], "redis-store");
+    listener.deleteFeature(pastry({ id: "x", version: 9 }), "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
+
+    listener.deleteFeature(pastry({ version: 0 }), "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it("does not take two environments' features with one key for changes", async () => {
+    const both = [pastry(), pastry({ id: "x", version: 1, value: "orm" })];
+    const { provider, listener } = await started(...both);
+    listener.processUpdates(both, "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
+  });
+});

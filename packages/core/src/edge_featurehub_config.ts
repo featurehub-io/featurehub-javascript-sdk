@@ -54,13 +54,7 @@ class PassiveRestUsagePlugin extends DefaultUsagePlugin {
   }
 
   send(event: UsageEvent): void {
-    if (
-      isUsageEventWithFeature(event) &&
-      this._config.edgeType === EdgeType.REST_PASSIVE &&
-      this._config.edgeConnected
-    ) {
-      this._config.edgePollFromUsage();
-    }
+    if (isUsageEventWithFeature(event)) this._config.refreshFromRead();
   }
 }
 
@@ -367,9 +361,23 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._edgeServices.length > 0;
   }
 
+  /** With passive polling, a feature being read is what asks FeatureHub for features, once they are out of date */
+  refreshFromRead(): void {
+    if (this.edgeType === EdgeType.REST_PASSIVE && this.edgeConnected) {
+      this.edgePollFromUsage();
+    }
+  }
+
   public edgePollFromUsage() {
     if (this._isClosed) return;
-    this._edgeServices.forEach((e) => e.poll(true));
+    // nothing awaits this: unhandled, a failed refresh would end a Node process. The features held are still used
+    this._edgeServices.forEach(async (e) => {
+      try {
+        await e.poll(true);
+      } catch (failure) {
+        fhLog.error("a refresh failed, using the features held", failure);
+      }
+    });
   }
 
   private getOrCreateEdgeService(
@@ -454,6 +462,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this.closeEdge();
     this._initialized = false;
     this._isClosed = true;
+    this._clientContext?.configClosed();
     this._usageAdapter?.close();
     this._usageAdapter = undefined;
     // they do not follow the repository, so it does not close them
@@ -556,6 +565,9 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       this._usageAdapter = new UsageAdapter(this._repository);
       this._usageAdapter.registerPlugin(new PassiveRestUsagePlugin(this));
       this._usageAdapterRepository = this._repository;
+      // later, as usage is told, so that the read does not wait
+      this._repository.absentFeatureRead = () =>
+        void Promise.resolve().then(() => this.refreshFromRead());
     }
 
     return this._repository;

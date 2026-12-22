@@ -11,7 +11,7 @@ import {
   SSEResultState,
   type UsageEvent,
 } from "featurehub-javascript-node-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FeatureHubProvider } from "../provider";
 
@@ -676,4 +676,53 @@ describe("FeatureHubProvider configuration and tracking", () => {
       expect(() => provider.track("always-wonder", { targetingKey: "orm" }, {})).not.toThrow();
     });
   });
+});
+
+// featurehub-protocol.yaml providers.initialisation.after_a_timeout
+describe("passive polling whose first request failed", () => {
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await OpenFeature.clearProviders();
+  });
+
+  it.each(["default/env-ling/cli*ent", "default/env-ling/server"])(
+    "asks again when a flag is read, and becomes ready (%s)",
+    async (apiKey) => {
+      let up = false;
+      let requests = 0;
+      vi.stubGlobal("fetch", async () => {
+        requests++;
+        if (!up) return new Response("", { status: 503 });
+        const features = [
+          { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value: "durian", l: false },
+        ];
+        return new Response(JSON.stringify([{ id: "env-ling", features }]));
+      });
+      const provider = new FeatureHubProvider({
+        host: "http://localhost:8085",
+        apiKey,
+        cacheTimeToLiveMs: 5000,
+        waitForReadyMs: 20,
+      });
+      const now = vi.spyOn(Date, "now");
+      const domain = `passive-${apiKey}`;
+      const client = OpenFeature.getClient(domain);
+      try {
+        await expect(OpenFeature.setProviderAndWait(domain, provider)).rejects.toThrow();
+        up = true;
+        const failed = requests;
+        await client.getStringValue("kwong_pastry", "chago");
+        expect(requests).toBe(failed); // not before the interval has passed
+
+        const later = Date.now() + 6000;
+        now.mockImplementation(() => later);
+        expect(await client.getStringValue("kwong_pastry", "chago")).toBe("chago");
+        await vi.waitFor(() => expect(client.providerStatus).toBe(ProviderStatus.READY));
+        expect(requests).toBe(failed + 1);
+        expect(await client.getStringValue("kwong_pastry", "chago")).toBe("durian");
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
 });
