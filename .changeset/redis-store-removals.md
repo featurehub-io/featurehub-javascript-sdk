@@ -1,5 +1,5 @@
 ---
-"featurehub-store-redis": minor
+"featurehub-store-redis": patch
 ---
 
 The Redis store follows the FeatureHub feature store specification 1.1.0:
