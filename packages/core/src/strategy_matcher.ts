@@ -62,27 +62,31 @@ class FallthroughMatcher implements StrategyMatcher {
   }
 }
 
+// rollout-strategies.yaml matchers.BOOLEAN.to_bool: a boolean, or "true" / "false" in any case, exactly
+function strictBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return undefined;
+
+  const text = value.toLowerCase();
+  return text === "true" ? true : text === "false" ? false : undefined;
+}
+
 class BooleanMatcher implements StrategyMatcher {
   match(comparedValue: BaseContextAttribute, attr: FeatureRolloutStrategyAttribute): boolean {
-    const values = (attr.values || [])
-      .filter((v) => v != null)
-      .map((v) => (typeof v === "boolean" ? v : v.toString() === "true"));
+    const supplied = strictBoolean(comparedValue);
+    // we only care about the 1st one, of those that are booleans
+    const value = (attr.values ?? []).map(strictBoolean).find((v) => v !== undefined);
 
-    if (values.length == 0) return false;
+    if (supplied === undefined || value === undefined) return false;
 
-    const val =
-      typeof comparedValue === "boolean" ? comparedValue : comparedValue.toString() === "true";
-
-    // we only care about the 1st one
-    if (attr.conditional === RolloutStrategyAttributeConditional.Equals) {
-      return val === values[0];
+    switch (attr.conditional) {
+      case RolloutStrategyAttributeConditional.Equals:
+        return supplied === value;
+      case RolloutStrategyAttributeConditional.NotEquals:
+        return supplied !== value;
+      default:
+        return false;
     }
-
-    if (attr.conditional === RolloutStrategyAttributeConditional.NotEquals) {
-      return val !== values[0];
-    }
-
-    return false;
   }
 }
 
@@ -92,8 +96,18 @@ function stringValues(attrValues: Array<any> | undefined): Array<string> {
   return (attrValues || []).filter((v) => v != null).map((v) => v.toString());
 }
 
+// a search, not anchored; an invalid pattern never matches (rollout-strategies.yaml matchers.regex)
+function regexMatches(pattern: string, text: string): boolean {
+  try {
+    return new RegExp(pattern).test(text);
+  } catch (_) {
+    return false;
+  }
+}
+
 class StringMatcher implements StrategyMatcher {
-  match(suppliedValue: string, attr: FeatureRolloutStrategyAttribute): boolean {
+  match(supplied: BaseContextAttribute, attr: FeatureRolloutStrategyAttribute): boolean {
+    const suppliedValue = contextValueToString(supplied) ?? "";
     const vals = this.attrToStringValues(attr);
 
     switch (attr.conditional) {
@@ -118,7 +132,7 @@ class StringMatcher implements StrategyMatcher {
       case RolloutStrategyAttributeConditional.Excludes:
         return vals.findIndex((v) => suppliedValue.includes(v)) === -1;
       case RolloutStrategyAttributeConditional.Regex:
-        return vals.findIndex((v) => suppliedValue.match(v)) >= 0;
+        return vals.some((v) => regexMatches(v, suppliedValue));
     }
   }
 
@@ -329,21 +343,61 @@ class SemanticVersionMatcher implements StrategyMatcher {
   }
 }
 
+// an IPv4 address or block; undefined for anything else, IPv6 included
+function parseNetmask(value: unknown): Netmask | undefined {
+  try {
+    return new Netmask(String(value));
+  } catch (_) {
+    return undefined;
+  }
+}
+
 class IPNetworkMatcher implements StrategyMatcher {
   match(comparedVal: BaseContextAttribute, attr: FeatureRolloutStrategyAttribute): boolean {
-    const vals = stringValues(attr.values);
-    const ip = comparedVal.toString();
+    const ip = parseNetmask(comparedVal);
+    if (ip === undefined) {
+      return false;
+    }
+
+    const blocks = stringValues(attr.values).map((v) => parseNetmask(v));
+    const contained = blocks.some((b) => b?.contains(ip));
 
     switch (attr.conditional) {
       case RolloutStrategyAttributeConditional.Equals:
       case RolloutStrategyAttributeConditional.Includes:
-        return vals.findIndex((v) => new Netmask(v).contains(ip)) >= 0;
+        return contained;
       case RolloutStrategyAttributeConditional.NotEquals:
       case RolloutStrategyAttributeConditional.Excludes:
-        return vals.findIndex((v) => new Netmask(v).contains(ip)) === -1;
+        // nor can it be said to be outside a value that is not a block
+        return !contained && !blocks.includes(undefined);
+      default:
+        return false;
     }
+  }
+}
 
-    return false;
+/**
+ * Whether a supplied element is of the attribute's type. One that is not is dropped, as if the context had not
+ * supplied it (rollout-strategies.yaml algorithm.attributes_match).
+ */
+function converts(
+  value: BaseContextAttribute,
+  type: RolloutStrategyFieldType | undefined,
+): boolean {
+  switch (type) {
+    case RolloutStrategyFieldType.Number:
+      return strictNumber(value) !== undefined;
+    case RolloutStrategyFieldType.SemanticVersion:
+      return parseSemanticVersion(value.toString()) !== undefined;
+    case RolloutStrategyFieldType.Date:
+    case RolloutStrategyFieldType.Datetime:
+      return parseUtcDateTime(value) !== undefined;
+    case RolloutStrategyFieldType.Boolean:
+      return strictBoolean(value) !== undefined;
+    case RolloutStrategyFieldType.IpAddress:
+      return parseNetmask(value) !== undefined;
+    default:
+      return true;
   }
 }
 
@@ -510,25 +564,22 @@ export class ApplyFeature {
           : [suppliedValues]) as Array<BaseContextAttribute>
       )
         .map((sv) => (sv instanceof Date && !dateMatcher ? contextValueToString(sv) : sv))
-        .filter((sv): sv is BaseContextAttribute => sv !== undefined);
+        .filter((sv): sv is BaseContextAttribute => sv !== undefined && sv !== null)
+        .filter((sv) => converts(sv, attr.type));
 
-      if (attr.values == null && comparedValues.length == 0) {
-        if (attr.conditional !== RolloutStrategyAttributeConditional.Equals) {
-          return false;
-        }
-
-        continue; // skip
-      }
-
-      if (attr.values == null || comparedValues.length == 0) {
+      // whatever the conditional, NOT_EQUALS and EXCLUDES included
+      if (comparedValues.length === 0) {
         return false;
       }
 
-      const match = comparedValues.find((sv) =>
-        this._matcherRepository.findMatcher(attr).match(sv, attr),
-      );
+      const matcher = this._matcherRepository.findMatcher(attr);
+      const matches = (sv: BaseContextAttribute) => matcher.match(sv, attr);
+      // none of the supplied values may be excluded, where the other conditionals need only one to match
+      const negated =
+        attr.conditional === RolloutStrategyAttributeConditional.NotEquals ||
+        attr.conditional === RolloutStrategyAttributeConditional.Excludes;
 
-      if (!match) {
+      if (!(negated ? comparedValues.every(matches) : comparedValues.some(matches))) {
         return false;
       }
     }

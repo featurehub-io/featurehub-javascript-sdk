@@ -572,7 +572,9 @@ await fhContext.attributes({
 These do not replace your context, merely merge into them.
 
 If you define a strategy using a custom rule, providing an array will make the SDK compare each value in turn against the rule
-and if _any_ matches, the rule will be considered fulfilled.
+and if _any_ matches, the rule will be considered fulfilled. _Not equals_ and _excludes_ are the exception: _every_ value
+has to match, so a user whose roles are `admin` and `viewer` does not match _excludes_ `admin`. Values that are not of the
+rule's type are ignored.
 
 How a rule's values are compared depends on its type:
 
@@ -582,6 +584,7 @@ How a rule's values are compared depends on its type:
   such as `^1.2.0`, `~1.4`, `>=1.0.0 <2.0.0` or `1.x || >=3.0.0`. A supplied value that is not a version never matches.
 - `number` values are compared as numbers (`2.50` equals `2.5`); _includes_, _excludes_, _starts with_, _ends with_ and
   _regex_ never match a number. A supplied value that is not a plain decimal number (`12abc`, `1e3`) never matches.
+- `boolean` values are a boolean, or `true` or `false` in any case. Anything else never matches.
 - _not equals_ and _excludes_ match only when none of the values do.
 
 You can also use `fhClient.clear()` to empty your context.
