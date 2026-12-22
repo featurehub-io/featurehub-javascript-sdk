@@ -86,6 +86,10 @@ export default defineConfig([
       ],
     },
   },
+  {
+    files: ["state-service/**/*.js"],
+    languageOptions: { globals: globals.node },
+  },
   //
   // ────────────────────────────────
   // 5️⃣ React

@@ -29,6 +29,18 @@ You must indicate these are not to be handled by publish using `"private": true`
 
 If a package depends on another, make sure to use `workspace:^` instead of `workspace:*` so that when the package is published it uses semver versions.
 
+## The state service image
+
+`state-service` is not published to npm (it is `private`), but as the Docker image `featurehub/state-service`. Its version is always that of `featurehub-javascript-node-sdk`: they are `fixed` together in `.changeset/config.json`. A changeset for it, or for `featurehub-store-redis`, which it depends on, therefore also releases the node SDK, so that every image has a version of its own. A changeset for the core SDK alone does not: add the node SDK to it if the image needs the change.
+
+Once the release PR has merged, log in to Docker Hub and, from an up to date `main`:
+
+```bash
+make publish-state-service
+```
+
+It builds the image for amd64 and arm64 and pushes it with the version in `state-service/package.json`. It refuses if there are uncommitted changes, or that version has been published already.
+
 ## To confirm packaging
 
 Use `pnpm pack` which will create the same file it would update as. To be exact it will do a `pnpm run prepublishOnly` then a pack.

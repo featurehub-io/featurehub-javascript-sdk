@@ -1,4 +1,4 @@
-.PHONY: image-backend image-tests start-backend start-backend-openfeature start-backend-qa test-server test-server-tags test-server-qa test-server-qa-tags
+.PHONY: image-state-service test-state-service publish-state-service image-backend image-tests start-backend start-backend-openfeature start-backend-qa test-server test-server-tags test-server-qa test-server-qa-tags
 
 image-e2e:
 	@echo "Building full image for e2e tests"
@@ -11,6 +11,23 @@ image-backend:
 image-tests:
 	@echo "Building Docker image for integration tests..."
 	docker build -f Dockerfile.tests -t featurehub/js-sdk-tests:latest .
+
+STATE_SERVICE_IMAGE = featurehub/state-service
+STATE_SERVICE_VERSION = $(shell node -p "require('./state-service/package.json').version")
+
+image-state-service:
+	docker build -f state-service/Dockerfile -t $(STATE_SERVICE_IMAGE):test .
+
+test-state-service: image-state-service
+	pnpm --filter featurehub-state-service run test
+
+# after a release: see HOWTORELEASE.md
+publish-state-service:
+	@test -z "$$(git status --porcelain)" || { echo "there are uncommitted changes"; exit 1; }
+	@! docker manifest inspect $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) > /dev/null 2>&1 || \
+		{ echo "$(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) is already published"; exit 1; }
+	docker buildx build --platform linux/amd64,linux/arm64 -f state-service/Dockerfile \
+		-t $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) --push .
 
 start-backend:
 	@echo "Starting TypeScript backend example..."

@@ -1,0 +1,29 @@
+{
+  "name": "featurehub-state-service",
+  "version": "2.1.0",
+  "description": "Keeps FeatureHub features in Redis up to date",
+  "author": "info@featurehub.io",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://featurehub.io",
+  "repository": "github:featurehub-io/featurehub-javascript-sdk",
+  "files": [
+    "index.js"
+  ],
+  "scripts": {
+    "clean": "rimraf node_modules",
+    "start": "node index.js",
+    "test": "node --test test/image.test.js"
+  },
+  "dependencies": {
+    "featurehub-javascript-node-sdk": "workspace:*",
+    "featurehub-store-redis": "workspace:*"
+  },
+  "devDependencies": {
+    "rimraf": "catalog:rimraf"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
