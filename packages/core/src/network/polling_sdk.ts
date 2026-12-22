@@ -515,6 +515,7 @@ export class FeatureHubPollingClient implements EdgeService {
   private async fetchOnceWhileClosed(header: string): Promise<void> {
     if (
       !this._startable ||
+      this._config.isClosed === true ||
       this._repository.connectionFailed === true ||
       this._repository.environmentStale === true
     ) {

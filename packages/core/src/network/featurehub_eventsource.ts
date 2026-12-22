@@ -168,8 +168,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
   }
 
   init() {
-    // if this environment is stale, or the connection has failed for good, we never connect again
-    if (this._environmentStale || this._failed) {
+    // once this environment is stale, the connection has failed for good or the config is closed, we never connect again
+    if (this._environmentStale || this._failed || this._config.isClosed === true) {
       return;
     }
 

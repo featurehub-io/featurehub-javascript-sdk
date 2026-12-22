@@ -261,6 +261,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _config?: FeatureHubConfig;
   private _xHeader: string | undefined;
   private _clientCount = 0;
+  private _configClosed = false;
   private readonly newFeatureStateHandler;
 
   constructor(
@@ -288,7 +289,13 @@ export class ServerEvalFeatureContext extends BaseClientContext {
     return this._clientCount <= 0;
   }
 
+  /** nothing connects again once the config is closed (featurehub-protocol.yaml transport.one_connection) */
+  configClosed(): void {
+    this._configClosed = true;
+  }
+
   async build(): Promise<ClientContext> {
+    if (this._configClosed) return this;
     try {
       const newHeader = xFeatureHubHeader(this.attributes);
       let followed: Promise<void> | undefined;

@@ -97,6 +97,10 @@ const PROVIDER_ERROR = "PROVIDER_ERROR";
 const PROVIDER_CONFIGURATION_CHANGED = "PROVIDER_CONFIGURATION_CHANGED";
 const PROVIDER_STALE = "PROVIDER_STALE";
 
+/** what an application can see of a feature, besides its version: any of it changing is a change to report */
+const fingerprint = (f: FeatureState): string =>
+  JSON.stringify([f.id, f.type, f.value ?? null, f.l === true, f.v ?? null]);
+
 /**
  * Applies the transport selected by the provider options. Explicit
  * `pollIntervalMs` / `cacheTimeToLiveMs` win over `transport`, which in turn
@@ -178,8 +182,10 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   protected stopped = false;
   private staleEmitted = false;
   private lastReadiness: Readyness = Readyness.NotReady;
-  /** key → last seen feature version, so polls that change nothing stay silent. */
-  private readonly featureVersions = new Map<string, number | undefined>();
+  /** key → the feature last seen, so polls that change nothing stay silent. */
+  private readonly seenFeatures = new Map<string, FeatureState>();
+  /** the context those features are for */
+  private seenSignature: string | undefined;
   private seenPayload = false;
 
   /**
@@ -264,24 +270,28 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       get connected(): boolean {
         return cfg.initialized;
       },
-      processUpdate: (feature) => this.emitChanged(this.noteVersions([feature], false)),
-      processUpdates: (features) => {
-        const changed = this.noteVersions(features, true);
+      processUpdate: (feature, source) =>
+        this.emitChanged(this.noteFeatures([feature], false, source)),
+      processUpdates: (features, source) => {
+        const changed = this.noteFeatures(features, true, source);
         if (this.contextTimedOut && this.heldSignature === this.activeSignature) {
           // the application has shown defaults, and nothing else tells it to read the flags again: the versions may
           // be the previous context's (featurehub-protocol.yaml providers.events)
           this.contextTimedOut = false;
-          this.emitChanged([...new Set([...this.featureVersions.keys(), ...changed])]);
+          this.emitChanged([...new Set([...this.seenFeatures.keys(), ...changed])]);
         } else {
           this.emitChanged(changed);
         }
       },
       deleteFeature: (feature) => {
-        if (!feature?.key) {
-          return;
+        // the feature with that id: another may have been made with the key since
+        const deleted = [...this.seenFeatures.values()].find((f) =>
+          f.id && feature?.id ? f.id === feature.id : f.key === feature?.key,
+        );
+        if (deleted && (!feature.version || feature.version >= (deleted.version ?? 0))) {
+          this.seenFeatures.delete(deleted.key);
+          this.emitChanged([deleted.key]);
         }
-        this.featureVersions.delete(feature.key);
-        this.emitChanged([feature.key]);
       },
       close: () => {
         /* lifecycle handled in onClose */
@@ -396,11 +406,21 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (cfg.edgeType !== EdgeType.REST_PASSIVE) {
       return;
     }
-    const edge = (
-      this.sharedContext as { edgeService?: () => EdgeService | undefined } | undefined
-    )?.edgeService?.();
+    // evaluated locally there is no shared context, but every context has the config's one connection
+    const context = this.sharedContext ?? cfg.context({});
+    const edge = (context as { edgeService?: () => EdgeService | undefined }).edgeService?.();
     // it makes no request until the interval has passed; a failure is retried after the next one
     edge?.poll(true)?.catch(() => {});
+  }
+
+  /**
+   * With passive polling only a read asks FeatureHub again, so one with no features held has to, or a failed first
+   * request would be the last (featurehub-protocol.yaml providers.initialisation.after_a_timeout).
+   */
+  private refreshUntilReady(): void {
+    if (this.config && this.started && !this.stopped) {
+      this.refreshIfStale(this.config);
+    }
   }
 
   /** Waits for the work, or until the deadline, whichever is first; the readiness check that follows decides. */
@@ -455,7 +475,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.stopped = false;
     this.staleEmitted = false;
     this.lastReadiness = Readyness.NotReady;
-    this.featureVersions.clear();
+    this.seenFeatures.clear();
+    this.seenSignature = undefined;
     this.seenPayload = false;
     this.sharedContext = undefined;
     this.activeSignature = undefined;
@@ -481,6 +502,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     take: () => FeatureEvaluation,
   ): ResolutionDetails<unknown> {
     if (!this.ready || !this.config) {
+      this.refreshUntilReady();
       return notReadyResolution(defaultValue);
     }
     try {
@@ -499,6 +521,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     take: () => FeatureEvaluation | Promise<FeatureEvaluation>,
   ): Promise<ResolutionDetails<unknown>> {
     if (!this.ready || !this.config) {
+      this.refreshUntilReady();
       return notReadyResolution(defaultValue);
     }
     try {
@@ -592,39 +615,62 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   }
 
   /**
-   * Records the versions carried by a payload and returns the keys that
-   * actually changed. The first payload after construction is a baseline: the
-   * repository replays the full feature set on every poll (and on every SSE
-   * reconnect), so without this comparison ConfigurationChanged would fire on
-   * every poll even when nothing changed. A full set also removes every feature
-   * it does not hold, which is a change too.
+   * Records the features of a payload and returns the keys of those that actually changed
+   * (featurehub-protocol.yaml providers.events). The first payload after construction is a baseline: the
+   * repository replays the full feature set on every poll (and on every SSE reconnect), so without this
+   * comparison ConfigurationChanged would fire on every poll even when nothing changed. A full set also removes
+   * every feature it does not hold, which is a change too.
    */
-  private noteVersions(features: Array<FeatureState | undefined>, fullSet: boolean): string[] {
+  private noteFeatures(
+    features: Array<FeatureState | undefined>,
+    fullSet: boolean,
+    source = "",
+  ): string[] {
     const baseline = !this.seenPayload;
+    const fromStore = source.endsWith("-store");
+    // another context's values are expected to differ, and the context change itself tells the application
+    const sameContext = this.seenSignature === this.heldSignature;
     const changed: string[] = [];
 
+    // one for each key, as the repository takes them (update_rule_other_feature)
+    const delivered = new Map<string, FeatureState>();
+    for (const feature of features) {
+      const other = feature?.key ? delivered.get(feature.key) : undefined;
+      if (feature?.key && (!other || fromStore || (feature.version ?? 0) >= (other.version ?? 0))) {
+        delivered.set(feature.key, feature);
+      }
+    }
+
     if (fullSet) {
-      const delivered = new Set(features.map((f) => f?.key).filter((k): k is string => !!k));
-      for (const key of [...this.featureVersions.keys()]) {
+      for (const key of [...this.seenFeatures.keys()]) {
         if (!delivered.has(key)) {
-          this.featureVersions.delete(key);
+          this.seenFeatures.delete(key);
           if (!baseline) {
             changed.push(key);
           }
         }
       }
+      this.seenSignature = this.heldSignature;
     }
 
-    for (const feature of features) {
-      const key = feature?.key;
-      if (!key) {
-        continue;
+    for (const [key, feature] of delivered) {
+      const seen = this.seenFeatures.get(key);
+      if (seen) {
+        const remade = !!seen.id && !!feature.id && seen.id !== feature.id;
+        const replaces = fullSet && (this.readOnly || (remade && !fromStore));
+        if (!replaces && (feature.version ?? 0) < (seen.version ?? 0)) {
+          continue; // out of date, so the repository has not applied it
+        }
       }
-      const had = this.featureVersions.has(key);
-      if (had ? this.featureVersions.get(key) !== feature.version : !baseline) {
+      if (
+        seen
+          ? seen.version !== feature.version ||
+            (sameContext && fingerprint(seen) !== fingerprint(feature))
+          : !baseline
+      ) {
         changed.push(key);
       }
-      this.featureVersions.set(key, feature.version);
+      this.seenFeatures.set(key, feature);
     }
 
     this.seenPayload = true;

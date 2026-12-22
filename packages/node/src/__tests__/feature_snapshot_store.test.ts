@@ -509,3 +509,15 @@ describe("a snapshot store fed by another snapshot server", () => {
     expect((await start(true)).ready).toBe(false);
   });
 });
+
+// feature-snapshot-protocol.yaml server.snapshot_store.copy.on_update
+it("follows a change of only a feature's lock", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+  const store = new FeatureSnapshotStore(config);
+  config.repository().notify(SSEResultState.Features, [f1()], "test");
+  await tick();
+  config.repository().notify(SSEResultState.Feature, { ...f1(), l: true }, "test");
+  await tick();
+  const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+  expect(snapshot.features[0]!.l).toBe(true);
+});
