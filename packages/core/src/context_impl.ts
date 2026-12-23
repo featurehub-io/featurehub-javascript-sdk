@@ -324,6 +324,8 @@ export class ServerEvalFeatureContext extends BaseClientContext {
         this._currentEdge?.contextChange(this._xHeader, this.attributes),
         followed,
       ]);
+      // a stream is only open by now: its features are still to come
+      await this._currentEdge?.awaitFeatures?.();
     } catch (e) {
       if (e) {
         fhLog.error("Failed to connect to FeatureHHub Edge to refresh context", e);

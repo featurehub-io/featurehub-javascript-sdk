@@ -7,6 +7,13 @@ export interface EdgeService {
    * it as query parameters).
    */
   contextChange(header: string, attributes?: ContextRecord): Promise<void>;
+
+  /**
+   * For an edge service whose contextChange finishes before the new context's features have arrived, as a
+   * stream's does: waits for them, for a limited time. Without it, contextChange is taken to have them.
+   */
+  awaitFeatures?(): Promise<void>;
+
   clientEvaluated(): boolean;
 
   // do we need a new one if the header changes?

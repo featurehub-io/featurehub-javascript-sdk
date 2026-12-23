@@ -7,6 +7,7 @@ import {
   type FeatureHubConfig,
   fhLog,
 } from "../feature_hub_config";
+import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
@@ -112,6 +113,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private _thresholdTimer: ReturnType<typeof setTimeout> | undefined;
   private _shortConnections = 0;
   private _shortConnectionsWarned = false;
+  // each ends the wait of a build() for its context's features
+  private readonly _awaiting = new Set<() => void>();
 
   public static reconnectPolicy: SseReconnectPolicy = {
     networkErrorDelayMs: 3000,
@@ -134,6 +137,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
    * the SDK's own tests may lower it; this SDK accepts that deviation, as anyone changing it has chosen to.
    */
   public static shortConnectionThresholdMs = 10000;
+
+  /**
+   * The longest that building a server-evaluated context waits for its features (awaitFeatures). They are
+   * still used if they arrive later.
+   */
+  public static contextFeaturesTimeoutMs = 10000;
 
   /**
    * Hashes the x-featurehub header into the contextSha, as lowercase hex. The Web Crypto API by default; a
@@ -467,6 +476,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
   }
 
   close() {
+    this.disconnect();
+    // nothing more will come for whoever is waiting
+    [...this._awaiting].forEach((done) => done());
+  }
+
+  private disconnect() {
     if (this._reconnectTimer !== undefined) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = undefined;
@@ -488,9 +503,39 @@ export class FeatureHubEventSourceClient implements EdgeService {
       this._lastEventId = undefined;
       this._needsFullSet = false;
 
-      this.close();
+      this.disconnect();
       this.init();
     }
+  }
+
+  /**
+   * Waits for the current context's features, which arrive on the stream some time after contextChange has
+   * opened it: for up to contextFeaturesTimeoutMs, or until the stream is closed or fails for good.
+   */
+  awaitFeatures(): Promise<void> {
+    if (
+      this._repository.readyness === Readyness.Ready ||
+      this._environmentStale ||
+      this._failed ||
+      this._config.isClosed === true
+    ) {
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      const onReadiness = (readiness: Readyness) => {
+        if (readiness === Readyness.Ready) done();
+      };
+      const done = () => {
+        clearTimeout(timer);
+        this._awaiting.delete(done);
+        this._repository.removeReadinessListener(onReadiness);
+        resolve();
+      };
+      const timer = setTimeout(done, FeatureHubEventSourceClient.contextFeaturesTimeoutMs);
+      this._awaiting.add(done);
+      this._repository.addReadinessListener(onReadiness);
+    });
   }
 
   poll(): Promise<void> {
