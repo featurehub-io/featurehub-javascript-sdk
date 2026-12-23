@@ -767,6 +767,33 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
+    it("does not undo a rename that has no new version, in the repository or Redis", async () => {
+      // the first process stored it before the rename
+      const omu = feat({ id: "omu", key: "omu" });
+      const renamed = { ...omu, key: "omu_co" };
+      seedRedis(redis, [omu, ling]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      repo.notify(SSEResultState.Features, [renamed, ling], "polling-service");
+      await flushAsync();
+
+      seedRedis(redis, [omu, { ...ling, version: 2 }]);
+      await refresh();
+      expect(repo.feature("ling").version).toBe(2);
+      expect(repo.serverProvidedFeatureKeys.sort()).toEqual(["ling", "omu_co"]);
+
+      // Redis loses them, so the next update writes what this process knows
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, { ...ling, version: 3 }, "polling-service");
+      await flushAsync();
+      expect(
+        JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!)
+          .map((f: FeatureState) => f.key)
+          .sort(),
+      ).toEqual(["ling", "omu_co"]);
+      store.close();
+    });
+
     it("removes one that a full set leaves out, if a refresh saw it while the set was waiting", async () => {
       const { store } = makeStore(redis, repo);
       await store.init();

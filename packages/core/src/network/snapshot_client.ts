@@ -102,6 +102,8 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   private readonly _fetch: typeof fetch | undefined;
 
   private _requestUrl: string;
+  // counts the changes of context: after one to another and back, the first one's response is still too late
+  private _contextChanges = 0;
   // an ETag belongs to the exact request URL it was fetched for (and so to its context)
   private _etag: { url: string; etag: string } | undefined;
   private _started = false;
@@ -146,6 +148,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     const url = snapshotRequestUrl(this._baseUrl, attributes);
     if (url !== this._requestUrl) {
       this._requestUrl = url;
+      this._contextChanges++;
       this._contextHeld = false;
       // a 304 would leave the repository waiting for the context's features, even if they were the last fetched
       this._etag = undefined;
@@ -222,9 +225,9 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
   private requestHeaders(url: string): Record<string, string> {
     const etag = this._etag?.url === url ? this._etag.etag : undefined;
-    // the client's If-None-Match replaces an application's header of the same name, in any case
+    // never the application's own, in any case: a 304 to a first request would leave us with no features
     const supplied = Object.entries(extraHeaders(this._headers)).filter(
-      ([name]) => etag === undefined || name.toLowerCase() !== "if-none-match",
+      ([name]) => name.toLowerCase() !== "if-none-match",
     );
 
     return {
@@ -236,6 +239,9 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
   private async fetchSnapshot(): Promise<void> {
     const url = this._requestUrl;
+    const change = this._contextChanges;
+    // whatever it was answered with, a rejection included, was for an earlier context
+    const superseded = () => change !== this._contextChanges;
     const started = Date.now();
     const controller = new AbortController();
     const timeout = this._requestTimeoutMs
@@ -248,6 +254,8 @@ export class FeatureSnapshotEdgeService implements EdgeService {
         headers: this.requestHeaders(url),
         signal: controller.signal,
       });
+
+      if (superseded()) return;
 
       if (response.status === 304) {
         this._nextAllowed = this.freshUntil(started);
@@ -270,10 +278,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
       const snapshot = decodeFeatureSnapshot(await response.text());
 
-      if (url !== this._requestUrl) {
-        // the context changed while we waited: these are the old context's features
-        return;
-      }
+      if (superseded()) return;
 
       // the server's ETag, else the body's sha; with neither there is nothing to validate with
       const etag =
@@ -284,6 +289,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
       this._contextHeld = true;
       this._repository.notify(SSEResultState.Features, snapshot.features, SOURCE);
     } catch (e) {
+      if (superseded()) return;
       // retried by the next poll (or, passively, the next evaluation)
       fhLog.error("[featurehubsdk] failed to fetch the feature snapshot", e);
     } finally {

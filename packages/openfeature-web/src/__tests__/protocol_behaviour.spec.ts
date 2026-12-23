@@ -15,7 +15,7 @@ import {
   type InternalFeatureRepository,
   SSEResultState,
 } from "featurehub-javascript-client-sdk";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FeatureHubWebProvider } from "../provider";
 
@@ -137,14 +137,20 @@ describe("FeatureHubWebProvider against the FeatureHub SDK's protocol behaviour"
     }
   });
 
-  it("fails initialisation on an initial context it cannot use, leaving no connection behind", async () => {
+  it("evaluating locally, a context it cannot use only affects the resolutions", async () => {
     const t = setup([feature("omu&co")]);
-    await OpenFeature.setContext({ targetingKey: "lingling", shop: { name: "omu&co" } as never });
-
+    const read = () => t.client.getStringDetails("kwong_pastry", "chago");
+    const invalid = { targetingKey: "lingling", shop: { name: "omu&co" } as never };
     try {
-      await expect(t.start()).rejects.toThrow("shop");
-      const config = t.config();
-      expect(config === undefined || config.isClosed).toBe(true);
+      await OpenFeature.setContext(invalid);
+      await t.start();
+      expect(read()).toMatchObject({ value: "chago", errorCode: ErrorCode.INVALID_CONTEXT });
+
+      await OpenFeature.setContext({ targetingKey: "orm" });
+      expect(read()).toMatchObject({ value: "omu&co" });
+      await OpenFeature.setContext(invalid);
+      expect(read()).toMatchObject({ value: "chago", errorCode: ErrorCode.INVALID_CONTEXT });
+      expect(t.client.providerStatus).toBe(ProviderStatus.READY);
     } finally {
       await OpenFeature.setContext({});
     }
@@ -356,6 +362,166 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
     expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
     expect(t.edge.headers).toEqual(["userkey=lingling"]);
     expect(t.events).toEqual([]);
+  });
+});
+
+// featurehub-protocol.yaml providers.context_change: invalid_context, same_context_again
+describe("a server-evaluated key's difficult context changes", () => {
+  const INVALID = { targetingKey: "chago", shop: { name: "omu&co" } as never };
+  let headers: string[];
+  let repo: InternalFeatureRepository;
+  let events: string[];
+  let client: ReturnType<typeof OpenFeature.getClient>;
+  let domain: string;
+  /** answers the first request with no features held, or not at all */
+  let first: "features" | "reject" | "nothing";
+
+  const answer = (value: string) => repo.notify(SSEResultState.Features, [feature(value)], "test");
+  const reject = () => repo.notify(SSEResultState.Failure, null, "test");
+  const setContext = (targetingKey: string) => OpenFeature.setContext(domain, { targetingKey });
+  const read = () => client.getStringDetails("kwong_pastry", "tofu");
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  function start(waitForReadyMs = 1000) {
+    client = OpenFeature.getClient(domain);
+    client.addHandler(ProviderEvents.Ready, () => events.push("READY"));
+    client.addHandler(ProviderEvents.Stale, () => events.push("STALE"));
+    client.addHandler(ProviderEvents.Error, () => events.push("ERROR"));
+    client.addHandler(ClientProviderEvents.ContextChanged, () => events.push("CONTEXT_CHANGED"));
+    return OpenFeature.setProviderAndWait(
+      domain,
+      new FeatureHubWebProvider({
+        host: "http://localhost:8085",
+        apiKey: "default/env-ling/sirilak",
+        waitForReadyMs,
+        configFactory: (options) => {
+          const config = new EdgeFeatureHubConfig(options.host, options.apiKey);
+          config.edgeServiceProvider((r) => {
+            repo = r;
+            return {
+              contextChange: async (header) => {
+                headers.push(header);
+                if (headers.length > 1) return;
+                if (first === "features") answer("for ling");
+                if (first === "reject") reject();
+              },
+              clientEvaluated: () => false,
+              requiresReplacementOnHeaderChange: () => false,
+              close: () => {},
+              poll: () => Promise.resolve(),
+            };
+          });
+          return config;
+        },
+      }),
+    );
+  }
+
+  beforeEach(async () => {
+    domain = `chago-${++domainCount}`;
+    headers = [];
+    events = [];
+    first = "features";
+    await setContext("ling");
+  });
+
+  afterEach(async () => {
+    await OpenFeature.clearProviders();
+    await OpenFeature.clearContexts();
+  });
+
+  it.each(["arrive", "time out"])(
+    "an invalid context while a valid one is pending is ERROR, though its features then %s",
+    async (then) => {
+      await start(then === "arrive" ? 1000 : 80);
+      events = [];
+
+      void setContext("orm");
+      await wait(5);
+      await OpenFeature.setContext(domain, INVALID);
+      expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+      expect(events).toEqual(["ERROR"]);
+      expect(read()).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+
+      if (then === "arrive") answer("for orm");
+      await wait(150);
+      expect(events).toEqual(["ERROR"]);
+      expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+
+      const again = setContext("orm");
+      if (then !== "arrive") answer("for orm");
+      await again;
+      await wait(5);
+      expect(events).toEqual(["ERROR", "CONTEXT_CHANGED"]);
+      expect(client.providerStatus).toBe(ProviderStatus.READY);
+      expect(read()).toMatchObject({ value: "for orm", reason: "STATIC" });
+    },
+  );
+
+  it("an invalid context with none pending is ERROR, and going back fetches nothing", async () => {
+    await start();
+    events = [];
+    await OpenFeature.setContext(domain, INVALID);
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+    await setContext("ling");
+    expect(events).toEqual(["ERROR", "CONTEXT_CHANGED"]);
+    expect(client.providerStatus).toBe(ProviderStatus.READY);
+    expect(read()).toMatchObject({ value: "for ling" });
+    expect(headers).toEqual(["userkey=ling"]);
+  });
+
+  it("a connection that stops during an invalid context is STALE once a valid one ends it", async () => {
+    await start();
+    events = [];
+    await OpenFeature.setContext(domain, INVALID);
+    reject();
+    await wait(5);
+    expect(events).toEqual(["ERROR"]);
+    await setContext("ling");
+    await wait(5);
+    expect(client.providerStatus).toBe(ProviderStatus.STALE);
+    expect(read()).toMatchObject({ value: "for ling" });
+  });
+
+  it("an invalid context to start with makes no request, and the next valid one starts it", async () => {
+    await OpenFeature.setContext(domain, INVALID);
+    await expect(start()).rejects.toMatchObject({ code: ErrorCode.INVALID_CONTEXT });
+    expect(headers).toEqual([]);
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+    expect(read().errorCode).toBe(ErrorCode.INVALID_CONTEXT);
+
+    await setContext("ling");
+    expect(client.providerStatus).toBe(ProviderStatus.READY);
+    expect(read()).toMatchObject({ value: "for ling" });
+  });
+
+  it("a rejection of the valid context that starts it is fatal", async () => {
+    first = "reject";
+    await OpenFeature.setContext(domain, INVALID);
+    await expect(start()).rejects.toThrow();
+    await setContext("ling");
+    await wait(5);
+    expect(client.providerStatus).toBe(ProviderStatus.FATAL);
+  });
+
+  it("the same change again waits for what is left of the first wait, then a full one", async () => {
+    await start(600);
+    const began = Date.now();
+    const ended: number[] = [];
+    const end = () => ended.push(Date.now() - began);
+
+    const one = setContext("orm").then(end);
+    await wait(300);
+    await Promise.all([one, setContext("orm").then(end)]);
+    expect(headers).toEqual(["userkey=ling", "userkey=orm"]);
+    ended.forEach((ms) => {
+      expect(ms).toBeGreaterThanOrEqual(590);
+      expect(ms).toBeLessThan(850);
+    });
+
+    const third = Date.now();
+    await setContext("orm");
+    expect(Date.now() - third).toBeGreaterThanOrEqual(590);
   });
 });
 

@@ -496,10 +496,32 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       ) {
         break;
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      await this.readinessMayHaveChanged(Math.min(200, deadline - Date.now()));
     }
 
     return this.readiness;
+  }
+
+  /** resolves once readiness changes or the connection stops, or after the time given */
+  private readinessMayHaveChanged(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const repository = this._isClosed ? undefined : this.repository();
+      const done = () => {
+        clearTimeout(timer);
+        repository?.removeReadinessListener(onReadiness);
+        repository?.removeConnectionEventListener(done);
+        resolve();
+      };
+      // a listener is told the readiness there is as it is added, and that is not a change
+      let added = false;
+      const onReadiness = () => {
+        if (added) done();
+      };
+      const timer = setTimeout(done, ms);
+      repository?.addReadinessListener(onReadiness);
+      added = true;
+      repository?.addConnectionEventListener(done);
+    });
   }
 
   edgeServiceProvider(edgeServ?: EdgeServiceProvider): EdgeServiceProvider {

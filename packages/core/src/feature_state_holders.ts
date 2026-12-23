@@ -164,6 +164,14 @@ export class FeatureStateBaseHolder implements FeatureStateHolder {
   /// returns true if the value changed, _only_ the repository should call this
   /// as it is dereferenced via the parentHolder
   setFeatureState(fs: FeatureState | undefined): boolean {
+    return this.replaceFeatureState(fs)();
+  }
+
+  /**
+   * As setFeatureState, in two steps, for the repository to replace several features at once: the function returned
+   * tells the listeners, and says whether the feature changed.
+   */
+  replaceFeatureState(fs: FeatureState | undefined): () => boolean {
     const existingValue = this.internalGetValue(false);
     const existingLocked = this.locked;
     const existed = this.featureState() !== undefined;
@@ -188,20 +196,22 @@ export class FeatureStateBaseHolder implements FeatureStateHolder {
       changedExistence ||
       existingValue?.value !== this.internalGetValue(false)?.value;
 
-    this.listeners.forEach((value, key) => {
-      const original = listenerValues.get(key);
-      if (changedLocked || changedExistence || original?.value !== value.holder.value) {
-        changed = true;
+    return () => {
+      this.listeners.forEach((value, key) => {
+        const original = listenerValues.get(key);
+        if (changedLocked || changedExistence || original?.value !== value.holder.value) {
+          changed = true;
 
-        try {
-          value.listener(value.holder);
-        } catch (e) {
-          fhLog.error("Failed to trigger listener", e);
+          try {
+            value.listener(value.holder);
+          } catch (e) {
+            fhLog.error("Failed to trigger listener", e);
+          }
         }
-      }
-    });
+      });
 
-    return changed;
+      return changed;
+    };
   }
 
   copy(): FeatureStateHolder {

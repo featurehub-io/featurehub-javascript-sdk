@@ -99,6 +99,8 @@ export class LocalSessionStore implements RawUpdateFeatureListener {
 
   processUpdate(feature: FeatureState, source: string): void {
     if (source === LOCAL_SESSION_SOURCE) return;
+    // a late update, from before a rename say, which the repository has not applied either
+    if ((this._store[feature.id]?.version ?? -1) > (feature.version ?? -1)) return;
     this._store[feature.id] = feature;
     this._persist();
   }

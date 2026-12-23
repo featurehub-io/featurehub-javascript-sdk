@@ -10,14 +10,17 @@ import {
   type ClientContext,
   type ContextAttribute,
   type ContextRecord,
+  deletedFeature,
   type FeatureHubConfig,
   type FeatureSnapshot,
   type FeatureState,
   FeatureStateBaseHolder,
   fhLog,
   type InternalFeatureRepository,
+  isStoreSource,
   type RawUpdateFeatureListener,
   StrategyAttributeWellKnownNames,
+  updatedFeatures,
   xFeatureHubHeader,
 } from "featurehub-javascript-core-sdk";
 
@@ -163,24 +166,6 @@ function evaluationContext(record: ContextRecord): ClientContext {
   } as unknown as ClientContext;
 }
 
-/** featurehub-protocol.yaml repository.update_rule: is the incoming feature to replace the held one? */
-function replaces(held: FeatureState | undefined, incoming: FeatureState): boolean {
-  if (held === undefined) return true;
-
-  const heldVersion = held.version ?? -1;
-  const incomingVersion = incoming.version ?? -1;
-  if (heldVersion > incomingVersion) return false;
-
-  return !(
-    heldVersion === incomingVersion &&
-    held.id === incoming.id &&
-    held.type === incoming.type &&
-    (held.v ?? null) === (incoming.v ?? null) &&
-    (held.l === true) === (incoming.l === true) &&
-    JSON.stringify(held.value) === JSON.stringify(incoming.value)
-  );
-}
-
 /**
  * A feature store that serves snapshots of the repository's features (feature-snapshot-protocol.yaml
  * server.snapshot_store). Create it before the config connects, so it sees FeatureHub's first full set:
@@ -199,10 +184,12 @@ function replaces(held: FeatureState | undefined, incoming: FeatureState): boole
 export class FeatureSnapshotStore implements RawUpdateFeatureListener {
   private readonly _config: FeatureHubConfig;
   private readonly _clock: () => number;
-  // the features by id, as delivered (strategies included)
+  // the features by key, as delivered (strategies included)
   private _copy = new Map<string, FeatureState>();
   private _shaInput = "";
   private _ready = false;
+  // FeatureHub has sent a full set, so another store's features may be out of date
+  private _sourceHasAnswered = false;
   private _attached = false;
   private _handle: number | undefined;
   // the repository it follows, kept: the config refuses to give it out once closed, and closing the
@@ -264,30 +251,44 @@ export class FeatureSnapshotStore implements RawUpdateFeatureListener {
   }
 
   private replaceAll(features: Array<FeatureState>) {
-    this._copy = new Map(features.map((f) => [f.id, structuredClone(f)]));
+    this._copy = new Map(features.map((f) => [f.key, structuredClone(f)]));
     this._ready = true;
+    this.changed();
+  }
+
+  /** the repository's own rule, as it is told of updates that it did not apply too */
+  private update(features: Array<FeatureState>, fullSet: boolean, source: string) {
+    this._copy = updatedFeatures(
+      this._copy,
+      features.map((f) => structuredClone(f)),
+      {
+        fullSet,
+        fromStore: isStoreSource(source),
+        replacesAll: fullSet && source === this._repository.onlySource,
+        sourceHasAnswered: this._sourceHasAnswered,
+      },
+    );
     this.changed();
   }
 
   processUpdates(features: Array<FeatureState>, source: string): void {
     if (source === SOURCE || !this._attached) return;
-    this.replaceAll(features);
+    this.update(features, true, source);
+    if (!isStoreSource(source)) this._sourceHasAnswered = true;
+    this._ready = true;
   }
 
   processUpdate(feature: FeatureState, source: string): void {
     if (source === SOURCE || !this._attached) return;
-    if (!replaces(this._copy.get(feature.id), feature)) return;
-
-    this._copy.set(feature.id, structuredClone(feature));
-    this.changed();
+    this.update([feature], false, source);
   }
 
   deleteFeature(feature: FeatureState, source: string): void {
     if (source === SOURCE || !this._attached) return;
 
-    const id =
-      feature.id ?? [...this._copy.values()].find((f) => f.key === feature.key)?.id ?? undefined;
-    if (id !== undefined && this._copy.delete(id)) {
+    const deleted = deletedFeature(this._copy, feature);
+    if (deleted) {
+      this._copy.delete(deleted.key);
       this.changed();
     }
   }

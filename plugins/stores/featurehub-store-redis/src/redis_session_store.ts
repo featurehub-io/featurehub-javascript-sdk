@@ -115,6 +115,8 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    * only sends a full set once.
    */
   private _known: FeatureState[] | undefined;
+  /** the features as FeatureHub has sent them to this process, by id */
+  private readonly _sent = new Map<string, FeatureState>();
   /** FeatureHub's features that could not be written, which a refresh must not take from the repository */
   private _unwritten: FeatureState[] = [];
   /**
@@ -357,7 +359,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       }
       this._known = this._mergeFeatures(
         this._unwritten,
-        this._withoutUnremoved(features),
+        this._asSent(this._withoutUnremoved(features)),
         new Set(),
       );
       this._repository?.notify(SSEResultState.Features, this._known, REDIS_STORE_SOURCE);
@@ -432,6 +434,17 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private _missingFrom(features: FeatureState[]): FeatureState[] {
     const ids = new Set(features.map((f) => f.id));
     return (this._lastFeatures ?? []).filter((f) => !ids.has(f.id));
+  }
+
+  /**
+   * A stored copy at the version FeatureHub sent this process may be from before the feature was renamed, or its type
+   * changed, as neither has a new version (feature-store.yaml redis_store.refresh_keeps_renames).
+   */
+  private _asSent(features: FeatureState[]): FeatureState[] {
+    return features.map((f) => {
+      const sent = this._sent.get(f.id);
+      return sent !== undefined && sent.version === f.version ? sent : f;
+    });
   }
 
   private _withoutUnremoved(features: FeatureState[]): FeatureState[] {
@@ -652,6 +665,8 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     if (!this._follows(source)) return;
     const before = this._known ?? [];
     this._known = features;
+    this._sent.clear();
+    features.forEach((f) => this._sent.set(f.id, f));
     this._unwritten = [];
     this._unremoved = this._unremoved.filter((u) => !features.some((f) => this._isSame(f, u)));
     void this._write(
@@ -668,6 +683,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   processUpdate(feature: FeatureState, source: string): void {
     if (!this._follows(source)) return;
+    if ((this._sent.get(feature.id)?.version ?? -1) <= (feature.version ?? -1)) {
+      this._sent.set(feature.id, feature);
+    }
     if (this._known) this._known = this._mergeFeatures([feature], this._known, new Set());
     this._unremoved = this._unremoved.filter((u) => !this._isSame(feature, u));
     void this._write("processUpdate", [feature], () => this._storeFeatures([feature]));
@@ -678,6 +696,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     const seen = [...(this._known ?? []), ...(this._lastFeatures ?? [])].filter((f) =>
       this._isSame(f, feature),
     );
+    this._sent.forEach((f, id) => {
+      if (this._isSame(f, feature)) this._sent.delete(id);
+    });
     this._known = this._known?.filter((f) => !this._isSame(f, feature));
     this._unwritten = this._unwritten.filter((f) => !this._isSame(f, feature));
     void this._write(

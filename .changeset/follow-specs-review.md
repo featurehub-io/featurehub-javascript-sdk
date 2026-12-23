@@ -3,12 +3,13 @@
 "featurehub-javascript-client-sdk": patch
 "featurehub-javascript-node-sdk": minor
 "featurehub-store-redis": minor
+"featurehub-store-localstorage": patch
 "featurehub-openfeature-common": patch
 "featurehub-openfeature-web-sdk": patch
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.12.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.4.0:
+Follows FeatureHub protocol 1.15.0, feature store 1.6.0, rollout strategies 2.1.3 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -20,8 +21,22 @@ Follows FeatureHub protocol 1.12.0, feature store 1.5.1, rollout strategies 2.1.
 - With catch-and-release, changing the context discards the updates held for the previous one.
 - `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
 
+- When the context changes quickly, streaming and polling no longer send one context's header with another's `contextSha`. A CDN could then have kept one user's features under another's address.
+- Whatever a request or stream for a previous context is answered with is ignored. A 4xx stopped the SDK for good, though the current context's request was accepted.
+- The first features to arrive for a new context replace the previous one's whatever their versions. An older version was rejected, which left the previous context's value.
+- `InternalFeatureRepository.receiverForContext` lets your own edge service say which context its features are for. See "Supplying your own edge service" in the README.
+
 **Features**
 
+- A feature that is renamed in FeatureHub moves to its new key, and the old key has no value. A single update left the value under both, and a late one from before the rename could bring the old key back. The snapshot store and the OpenFeature providers follow it too, and `PROVIDER_CONFIGURATION_CHANGED` has both keys.
+- A store's copy from before a rename or a change of type no longer undoes it.
+- With catch-and-release, a change without a new version (of a lock, a key or a rollout strategy) is released. It was lost.
+- Listeners are called once every feature of an update is in place, so they never read half of it.
+- `waitForReady` returns as soon as the features arrive, and on time when they do not. It could take 200 ms longer.
+- The snapshot client never sends an application's own `If-None-Match`. A 304 to its first request left it with no features.
+- The OpenFeature web provider reports `ERROR` for a context FeatureHub cannot represent, until it is given a valid one. The end of an earlier change could report it as ready, and an invalid context to start with left it unusable. With a client-evaluated key only the resolutions are errors.
+- Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
+- The local storage store ignores a late update that is older than what it holds.
 - A feature deleted and made again with the same key replaces the old one. It kept its old value until its version passed the old feature's.
 - After a streaming event that cannot be read, Node reconnects without a `Last-Event-ID`, so that the lost change arrives.
 - The snapshot client is ready again after going back to a context when another's request failed.
@@ -44,6 +59,7 @@ Follows FeatureHub protocol 1.12.0, feature store 1.5.1, rollout strategies 2.1.
 
 **Redis store**
 
+- A refresh no longer undoes a rename or a change of type that FeatureHub has sent.
 - With a read-only config, Redis's features always win over another store's.
 - It refuses a config with several API keys, as they are different environments.
 - `refreshTimeout` must be more than 0, and `retryUpdateCount: 0` means a single attempt. It used to stop the store loading and disconnecting.

@@ -1024,7 +1024,8 @@ for that context. Its options:
 - `intervalMs`: how often to poll, and how long a response stays fresh. `0` fetches once; otherwise at least 5
   seconds.
 - `passive: true`: fetch only when a feature is evaluated and the last response is older than the interval.
-- `headers`: extra headers for every request, as an object or a function returning one.
+- `headers`: extra headers for every request, as an object or a function returning one. An `If-None-Match` among them is
+  not sent: the client sends its own.
 - `requestTimeoutMs`: abandon a request that takes longer than this. It is retried later.
 - `fetch`: the `fetch` to use, for example one configured with a proxy.
 
@@ -1096,6 +1097,35 @@ on how to suppress the warning.
 We have deprecated [FeatureHub Eventsource Javascript SDK](https://www.npmjs.com/package/featurehub-eventsource-sdk) which covers both client (browser) and server (node) applications in favor of splitting it into two separate NPM modules to enable support for additional browser frameworks like Angular and Vue. To transition to one of the new NPM modules, follow installation instructions below and change the imports in your code. The FeatureHub SDK API hasn't changed so you don't have to reimplement your SDK code.
 
 ## Advanced Usage
+
+### Supplying your own edge service
+
+An edge service is what fetches features and gives them to the repository. To get them some other way (a WebSocket,
+say), give the config your own with `fhConfig.edgeServiceProvider`.
+
+With a server-evaluated API key, FeatureHub evaluates the features for one context, and an answer can arrive after the
+context has changed. Take a receiver for each request or connection **as you start it**, and notify through that. Once
+the context changes, it ignores everything:
+
+```typescript
+class MyEdgeService implements EdgeService {
+  constructor(private readonly repository: InternalFeatureRepository) {}
+
+  async contextChange(header: string) {
+    const receiver = this.repository.receiverForContext!(header);
+    const features = await fetchFeaturesFor(header);
+    receiver.notify(SSEResultState.Features, features, "my-service");
+  }
+
+  // ... the rest of EdgeService
+}
+
+fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
+```
+
+Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
+context. With a server-evaluated key it takes a late answer to be for the current context, so one context could be given
+another's values.
 
 ### Overriding Client creation
 

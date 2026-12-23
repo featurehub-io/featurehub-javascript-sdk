@@ -310,4 +310,15 @@ describe("LocalSessionStore", () => {
       expect(storage.length).toBe(1);
     });
   });
+
+  it("does not store a late update over a newer version", async () => {
+    new LocalSessionStore(makeConfig(repo), storage);
+    repo.notify(SSEResultState.Features, [makeFeature({ version: 2, key: "omu_co" })], "test");
+    repo.notify(SSEResultState.Feature, makeFeature({ version: 1, key: "omu" }), "test");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.parse(storage.getItem(FEATURE_URL)!).f1).toMatchObject({
+      version: 2,
+      key: "omu_co",
+    });
+  });
 });

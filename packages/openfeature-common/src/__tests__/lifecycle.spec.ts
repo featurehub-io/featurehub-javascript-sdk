@@ -409,6 +409,35 @@ describe("which changes are reported", () => {
     expect(provider.changes()).toEqual(["kwong-pastry"]);
   });
 
+  it("includes a change of only the strategies, once", async () => {
+    const strategies = (value: string) => [{ id: "s1", percentage: 500000, value }];
+    const { provider, listener } = await started(pastry({ strategies: strategies("durian") }));
+    listener.processUpdate(pastry({ strategies: strategies("taro") }), "featurehub-edge");
+    listener.processUpdates([pastry({ strategies: strategies("taro") })], "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it.each(["processUpdate", "processUpdates"] as const)(
+    "includes both keys of a renamed feature (%s), and not its late updates",
+    async (how) => {
+      const { provider, listener } = await started(pastry());
+      const send = (feature: FeatureState, source: string) =>
+        how === "processUpdate"
+          ? listener.processUpdate(feature, source)
+          : listener.processUpdates([feature], source);
+
+      send(pastry({ key: "omu-co" }), "featurehub-edge");
+      expect(provider.changes().sort()).toEqual(["kwong-pastry", "omu-co"]);
+
+      send(pastry(), "redis-store");
+      listener.processUpdate(pastry({ version: 2 }), "featurehub-edge");
+      expect(provider.changes().length).toBe(2);
+
+      listener.deleteFeature(pastry({ version: 0 }), "featurehub-edge");
+      expect(provider.changes().at(-1)).toBe("omu-co");
+    },
+  );
+
   it("does not include an absent lock or value for false or null", async () => {
     const { provider, listener } = await started(pastry({ value: null }));
     listener.processUpdates([pastry({ value: undefined, l: undefined })], "featurehub-edge");

@@ -243,7 +243,7 @@ describe("the snapshot client", () => {
     expect(ctx.getString("colour")).toBe("blue");
   }, 15000);
 
-  it("replaces an application's If-None-Match header with its own", async () => {
+  it("never sends an application's If-None-Match header, only its own", async () => {
     respond = (_req, res) => ok(res, [feature("colour", 1, "green")], '"v1"');
     const config = make({
       url: base,
@@ -254,8 +254,8 @@ describe("the snapshot client", () => {
     await config.newContext().userKey("orm").build();
     await until(() => requests.length >= 2, 7000);
 
-    // with no ETag of its own the application's header goes as it is
-    expect(requests[0]!.headers["if-none-match"]).toBe('"keep-silent"');
+    // a 304 to the first request would leave it with no features
+    expect(requests[0]!.headers["if-none-match"]).toBeUndefined();
     expect(requests[1]!.headers["if-none-match"]).toBe('"v1"');
   }, 10000);
 

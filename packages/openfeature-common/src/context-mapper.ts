@@ -1,4 +1,4 @@
-import type { EvaluationContext } from "@openfeature/core";
+import { ErrorCode, type EvaluationContext } from "@openfeature/core";
 import {
   type ContextAttribute,
   StrategyAttributeWellKnownNames,
@@ -33,6 +33,8 @@ const WELL_KNOWN_KEYS = new Set(
 /** Raised when an OpenFeature context contains a value FeatureHub cannot represent. */
 export class InvalidContextError extends Error {
   readonly key: string;
+  /** OpenFeature's, which its SDKs report for an initialisation that fails with this */
+  readonly code = ErrorCode.INVALID_CONTEXT;
   constructor(key: string) {
     super(
       `Context attribute '${key}' is an object or contains nested objects; FeatureHub attributes must be strings, numbers, booleans, date-times, or lists of those.`,
