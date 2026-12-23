@@ -9,6 +9,11 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
     const options = opt || {};
     const loc = new URL(url);
     const headers: Record<string, string> = {
+      ...Object.fromEntries(
+        Object.entries(options.extraHeaders?.() ?? {}).filter(
+          ([name]) => name.toLowerCase() !== "content-type",
+        ),
+      ),
       "content-type": "application/json",
     };
 

@@ -8,7 +8,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.9.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.2.1:
+Follows FeatureHub protocol 1.10.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.2.1:
 
 **One context's values are no longer given to another**
 
@@ -32,6 +32,7 @@ Follows FeatureHub protocol 1.9.0, feature store 1.5.1, rollout strategies 2.1.1
 - The OpenFeature providers emit `PROVIDER_CONFIGURATION_CHANGED` when a feature's value or lock changes without a new version, as a date rule does with a server-evaluated key.
 - Building a context after its config is closed no longer connects to FeatureHub again.
 - With catch-and-release, FeatureHub's first features are applied at once, even if a store supplied some before them.
+- `FeatureUpdater` keeps the query string of the FeatureHub URL, encodes the feature's key and sends the config's extra headers. It did none of these. Options given to one `updateKey` call no longer apply to later ones.
 - With catch-and-release, listeners are told of a store's updates that are applied at once.
 - The OpenFeature web provider emits `PROVIDER_CONFIGURATION_CHANGED` when a context's features arrive after the change timed out, and stays `STALE` after a context change once the connection has stopped for good.
 
