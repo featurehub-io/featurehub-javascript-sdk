@@ -6,6 +6,7 @@ import {
   type FeatureState,
   FeatureValueType,
   Readyness,
+  ServerEvalFeatureContext,
 } from "../index";
 
 // With a server-evaluated key, build() waits for the context's features when streaming, as it does when polling
@@ -46,7 +47,7 @@ class Stream {
 
 describe("build() with streaming and a server-evaluated key", () => {
   const originalProvider = FeatureHubEventSourceClient.eventSourceProvider;
-  const originalLimit = FeatureHubEventSourceClient.contextFeaturesTimeoutMs;
+  const originalLimit = ServerEvalFeatureContext.featuresTimeoutMs;
   let streams: Array<Stream>;
   let config: EdgeFeatureHubConfig;
 
@@ -65,7 +66,7 @@ describe("build() with streaming and a server-evaluated key", () => {
   afterEach(() => {
     config.forceClose();
     FeatureHubEventSourceClient.eventSourceProvider = originalProvider;
-    FeatureHubEventSourceClient.contextFeaturesTimeoutMs = originalLimit;
+    ServerEvalFeatureContext.featuresTimeoutMs = originalLimit;
     vi.useRealTimers();
   });
 
@@ -114,8 +115,20 @@ describe("build() with streaming and a server-evaluated key", () => {
     expect(context.getString("kwong_pastry")).toBe("for ling");
   });
 
+  it("waits for the newest context's features when it is overtaken by another change", async () => {
+    const context = config.newContext().userKey("ling");
+    const first = context.build();
+    expect(await finished(first)).toBe(false);
+    const second = context.userKey("orm").build();
+    expect(await finished(Promise.race([first, second]))).toBe(false);
+
+    streams.at(-1)!.features();
+    await Promise.all([first, second]);
+    expect(context.getString("kwong_pastry")).toBe("for orm");
+  });
+
   it("does not wait for ever, and still takes the features when they come", async () => {
-    FeatureHubEventSourceClient.contextFeaturesTimeoutMs = 40;
+    ServerEvalFeatureContext.featuresTimeoutMs = 40;
     const context = config.newContext().userKey("ling");
     await context.build();
     expect(context.getString("kwong_pastry")).toBeUndefined();

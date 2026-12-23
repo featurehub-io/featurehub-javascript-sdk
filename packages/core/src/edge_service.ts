@@ -10,7 +10,8 @@ export interface EdgeService {
 
   /**
    * For an edge service whose contextChange finishes before the new context's features have arrived, as a
-   * stream's does: waits for them, for a limited time. Without it, contextChange is taken to have them.
+   * stream's does: waits for them, or until none can come. The caller limits how long it waits. Without it,
+   * contextChange is taken to have them.
    */
   awaitFeatures?(): Promise<void>;
 

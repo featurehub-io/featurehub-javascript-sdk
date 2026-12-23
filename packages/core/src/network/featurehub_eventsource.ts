@@ -113,8 +113,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private _thresholdTimer: ReturnType<typeof setTimeout> | undefined;
   private _shortConnections = 0;
   private _shortConnectionsWarned = false;
-  // each ends the wait of a build() for its context's features
-  private readonly _awaiting = new Set<() => void>();
+  // the wait for the context's features, shared by everyone waiting, and what ends it
+  private _awaiting: { promise: Promise<void>; done: () => void } | undefined;
 
   public static reconnectPolicy: SseReconnectPolicy = {
     networkErrorDelayMs: 3000,
@@ -137,12 +137,6 @@ export class FeatureHubEventSourceClient implements EdgeService {
    * the SDK's own tests may lower it; this SDK accepts that deviation, as anyone changing it has chosen to.
    */
   public static shortConnectionThresholdMs = 10000;
-
-  /**
-   * The longest that building a server-evaluated context waits for its features (awaitFeatures). They are
-   * still used if they arrive later.
-   */
-  public static contextFeaturesTimeoutMs = 10000;
 
   /**
    * Hashes the x-featurehub header into the contextSha, as lowercase hex. The Web Crypto API by default; a
@@ -478,7 +472,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
   close() {
     this.disconnect();
     // nothing more will come for whoever is waiting
-    [...this._awaiting].forEach((done) => done());
+    this._awaiting?.done();
   }
 
   private disconnect() {
@@ -510,7 +504,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
   /**
    * Waits for the current context's features, which arrive on the stream some time after contextChange has
-   * opened it: for up to contextFeaturesTimeoutMs, or until the stream is closed or fails for good.
+   * opened it, or until the stream is closed or fails for good. The caller limits how long it waits.
    */
   awaitFeatures(): Promise<void> {
     if (
@@ -522,20 +516,22 @@ export class FeatureHubEventSourceClient implements EdgeService {
       return Promise.resolve();
     }
 
-    return new Promise<void>((resolve) => {
+    if (this._awaiting === undefined) {
+      let settle!: () => void;
+      const promise = new Promise<void>((resolve) => (settle = resolve));
       const onReadiness = (readiness: Readyness) => {
         if (readiness === Readyness.Ready) done();
       };
       const done = () => {
-        clearTimeout(timer);
-        this._awaiting.delete(done);
+        this._awaiting = undefined;
         this._repository.removeReadinessListener(onReadiness);
-        resolve();
+        settle();
       };
-      const timer = setTimeout(done, FeatureHubEventSourceClient.contextFeaturesTimeoutMs);
-      this._awaiting.add(done);
+      this._awaiting = { promise, done };
       this._repository.addReadinessListener(onReadiness);
-    });
+    }
+
+    return this._awaiting?.promise ?? Promise.resolve();
   }
 
   poll(): Promise<void> {
