@@ -553,7 +553,12 @@ describe("once the config is closed, nothing connects", () => {
     let connections = 0;
     FeatureHubEventSourceClient.eventSourceProvider = () => {
       connections++;
-      return { addEventListener: () => {}, close: () => {} } as never;
+      return {
+        addEventListener: (name: string, listener: (e: unknown) => void) => {
+          if (name === "features") setTimeout(() => listener({ data: "[]", lastEventId: "" }));
+        },
+        close: () => {},
+      } as never;
     };
     class Poller extends PollingBase {
       constructor(...[options, url, frequency, callback]: Parameters<PollingClientProvider>) {

@@ -39,10 +39,10 @@ const enabled = client.getBooleanValue("checkout-v2", false);
 
 ## API keys
 
-- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. The provider has exactly one active context. Changing it fetches the features again, and OpenFeature reports `RECONCILING` meanwhile, so await the change before reading features for it:
+- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. **A server-evaluated key is for one user, one provider and one context: never, ever use it with more than one user.** If another person signs in, close the provider and create a new one. When your one user's attributes change, changing the context fetches the features again, and OpenFeature reports `RECONCILING` meanwhile, so await the change before reading features for it:
 
   ```ts
-  await OpenFeature.setContext({ targetingKey: "user-456", plan: "free" });
+  await OpenFeature.setContext({ targetingKey: "user-123", plan: "free" });
   ```
 
   Reads are synchronous and cannot wait. Until the new features arrive they return the previous context's values, with the reason `STALE`; once `waitForReadyMs` has passed without them, the default with `PROVIDER_NOT_READY`. As there is one context, do not give one provider to several OpenFeature domains with different contexts.
@@ -128,7 +128,7 @@ const client = OpenFeature.getClient();
 
 ### Contexts and reading features
 
-The SDK reads features from a context you build. With OpenFeature the context is set for the whole app (`OpenFeature.setContext`), and each read is synchronous. Changing the context later (a user signing in, say) is another `setContext`. With a server-evaluated key, await it: it fetches the features for the new context, as `build()` did. OpenFeature always returns the default you give when a feature is missing or has no value, where the SDK returns `undefined`.
+The SDK reads features from a context you build. With OpenFeature the context is set for the whole app (`OpenFeature.setContext`), and each read is synchronous. Changing the context later (your user changing plan, say) is another `setContext`. With a server-evaluated key, await it: it fetches the features for the new context, as `build()` did. OpenFeature always returns the default you give when a feature is missing or has no value, where the SDK returns `undefined`.
 
 Before:
 

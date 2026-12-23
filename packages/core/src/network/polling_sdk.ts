@@ -417,6 +417,8 @@ export class FeatureHubPollingClient implements EdgeService {
   // the request for them
   private _contextRequest: Promise<void> | undefined;
   private _currentTimer: ReturnType<typeof setTimeout> | undefined;
+  // the caller of a failed poll, which the next poll answers, whoever asks for it
+  private _awaitingRetry: { resolve: () => void; reject: RejectLikeFunction } | undefined;
   private _whenPollingCacheExpires: number;
   private _closed = false;
 
@@ -576,6 +578,11 @@ export class FeatureHubPollingClient implements EdgeService {
     // stop the polling service and clear it
     this._pollingService?.stop();
     this._pollingService = undefined;
+
+    // there will be no next poll
+    const waiting = this._awaitingRetry;
+    this._awaitingRetry = undefined;
+    waiting?.resolve();
   }
 
   public poll(fromUsage?: boolean): Promise<void> {
@@ -640,12 +647,20 @@ export class FeatureHubPollingClient implements EdgeService {
     return this._pollingService?.awaitingFirstPollResult || false;
   }
 
-  private _pollFunc(
-    resolve?: (value: void | PromiseLike<void>) => void,
-    reject?: (reason?: unknown) => void,
-  ) {
+  private _pollFunc(resolveCaller?: () => void, rejectCaller?: RejectLikeFunction) {
+    const waiting = this._awaitingRetry;
+    this._awaitingRetry = undefined;
+    const resolve = () => {
+      waiting?.resolve();
+      resolveCaller?.();
+    };
+    const reject = (reason?: unknown) => {
+      waiting?.reject(reason);
+      rejectCaller?.(reason);
+    };
+
     if (this._closed) {
-      resolve?.();
+      resolve();
       return;
     }
 
@@ -670,13 +685,7 @@ export class FeatureHubPollingClient implements EdgeService {
           this._readyNextPoll();
         }
         fhLog.trace("next polled finished");
-        if (resolve !== undefined) {
-          try {
-            resolve();
-          } catch (e) {
-            fhLog.error("Failed to process resolve", e);
-          }
-        }
+        resolve();
       })
       .catch((failure) => {
         fhLog.trace("poll failed", failure);
@@ -690,24 +699,14 @@ export class FeatureHubPollingClient implements EdgeService {
 
           this.stop();
 
-          if (reject) {
-            try {
-              reject(status);
-            } catch (e) {
-              fhLog.error("Failed to process reject", e);
-            }
-          }
+          reject(status);
         } else {
           if (!pollingBusy) {
             this._readyNextPoll(resolve, reject, failure);
-          } else if (reject) {
+          } else {
             // this caller waited behind another request, whose caller schedules the next poll: it is told of
             // the failure here, as otherwise it would wait for ever (a context change's build(), say)
-            try {
-              reject(failure);
-            } catch (e) {
-              fhLog.error("Failed to process reject", e);
-            }
+            reject(failure);
           }
 
           if (status == 503) {
@@ -722,11 +721,7 @@ export class FeatureHubPollingClient implements EdgeService {
    * next poll; if there is none (an interval of 0, passive polling, or no more polls), the caller is told it
    * failed, rather than waiting for ever.
    */
-  private _readyNextPoll(
-    resolve?: (value: void | PromiseLike<void>) => void,
-    reject?: (reason?: unknown) => void,
-    failure?: unknown,
-  ) {
+  private _readyNextPoll(resolve?: () => void, reject?: RejectLikeFunction, failure?: unknown) {
     if (this._closed) {
       reject?.(failure);
       return;
@@ -741,7 +736,8 @@ export class FeatureHubPollingClient implements EdgeService {
     } else if (frequency > 0 && this._options.active) {
       // in case we got a 404, and it was shut down
       fhLog.trace("starting timer for poll", frequency);
-      this._currentTimer = setTimeout(() => this._pollFunc(resolve, reject), frequency);
+      this._awaitingRetry = resolve && reject ? { resolve, reject } : undefined;
+      this._currentTimer = setTimeout(() => this._pollFunc(), frequency);
     } else if (this._options.active) {
       fhLog.trace(
         `no polling service or 0 frequency, stopping polling. defined? ${this._pollingService} frequency: ${frequency}`,

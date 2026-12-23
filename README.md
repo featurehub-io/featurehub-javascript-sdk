@@ -463,10 +463,23 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 
 - For *server side evaluation*, you need to indicate when you have finished a set of changes and call `.build()`. This grabs all of the
   attributes in a context evaluation and sends them off to the server for evaluation to get the new state of the features. If you
-  want an accurate subsequent representation of the features, you should `await` this request.
+  want an accurate subsequent representation of the features, you should `await` this request. It waits until the features have
+  arrived, whether polling or streaming, for at most 10 seconds (`ServerEvalFeatureContext.featuresTimeoutMs`). The features
+  are still used if they arrive later. If you change the context and call `.build()` again before the first has finished,
+  both wait for the newest change's features.
 - For client side evaluation, simply changing and using them in evaluations is all that is required. You can however use `.build()`,
   it is simply a no-op. You also do not have to use `await` if you do not `.build()` if you are using a client side key because
   the features are evaluated on the client side.
+
+> **A server evaluated key is for one user, one config (or OpenFeature provider) and one context.** The user is, for example,
+> the person using a browser or a mobile app. Never, ever use a server evaluated key with more than one user: a server that
+> handles requests for many users needs a client evaluated key, with a context for each request.
+>
+> If you do use one with multiple users, _which you should never, ever do_, the SDK returns the previous user's values until the
+> new user's arrive (its readiness is `Stale` meanwhile), and keeps returning them if the request for the new ones fails.
+>
+> When your one user's attributes change, their own previous values are returned in the same way until the new ones arrive.
+> With an OpenFeature provider, change the context through OpenFeature only, never on the provider's config yourself.
 
 Getting a new context is covered above, but as a refresher, once you have a `FeatureHubConfig` you can just call:
 

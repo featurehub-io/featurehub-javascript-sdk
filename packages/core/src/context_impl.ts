@@ -262,7 +262,17 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _xHeader: string | undefined;
   private _clientCount = 0;
   private _configClosed = false;
+  // counts the calls to build(), so that each waits for the newest one's features
+  private _builds = 0;
+  // each ends the wait of a build()
+  private readonly _waiting = new Set<() => void>();
   private readonly newFeatureStateHandler;
+
+  /**
+   * The longest that build() waits for the context's features, however they come. They are still used if they
+   * arrive later.
+   */
+  public static featuresTimeoutMs = 10000;
 
   constructor(
     repository: InternalFeatureRepository,
@@ -292,10 +302,40 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   /** nothing connects again once the config is closed (featurehub-protocol.yaml transport.one_connection) */
   configClosed(): void {
     this._configClosed = true;
+    this.stopWaiting();
   }
 
+  private stopWaiting(): void {
+    [...this._waiting].forEach((done) => done());
+  }
+
+  /**
+   * Asks for the features of the context as it is now, and waits for them, for up to featuresTimeoutMs. If the
+   * context is changed and built again meanwhile, it waits for the newest one's: this one's will never be held.
+   */
   async build(): Promise<ClientContext> {
     if (this._configClosed) return this;
+
+    const build = ++this._builds;
+    const finished = new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this._waiting.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ServerEvalFeatureContext.featuresTimeoutMs);
+      this._waiting.add(done);
+    });
+
+    void this.fetchFeatures().then(() => {
+      if (build === this._builds) this.stopWaiting();
+    });
+
+    await finished;
+    return this;
+  }
+
+  private async fetchFeatures(): Promise<void> {
     try {
       const newHeader = xFeatureHubHeader(this.attributes);
       let followed: Promise<void> | undefined;
@@ -324,13 +364,13 @@ export class ServerEvalFeatureContext extends BaseClientContext {
         this._currentEdge?.contextChange(this._xHeader, this.attributes),
         followed,
       ]);
+      // a stream is only open by now: its features are still to come
+      await this._currentEdge?.awaitFeatures?.();
     } catch (e) {
       if (e) {
         fhLog.error("Failed to connect to FeatureHHub Edge to refresh context", e);
       }
     }
-
-    return this;
   }
 
   close(): void {

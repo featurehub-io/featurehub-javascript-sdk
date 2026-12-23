@@ -7,6 +7,7 @@ import {
   type FeatureHubConfig,
   fhLog,
 } from "../feature_hub_config";
+import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
@@ -112,6 +113,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private _thresholdTimer: ReturnType<typeof setTimeout> | undefined;
   private _shortConnections = 0;
   private _shortConnectionsWarned = false;
+  // the wait for the context's features, shared by everyone waiting, and what ends it
+  private _awaiting: { promise: Promise<void>; done: () => void } | undefined;
 
   public static reconnectPolicy: SseReconnectPolicy = {
     networkErrorDelayMs: 3000,
@@ -467,6 +470,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
   }
 
   close() {
+    this.disconnect();
+    // nothing more will come for whoever is waiting
+    this._awaiting?.done();
+  }
+
+  private disconnect() {
     if (this._reconnectTimer !== undefined) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = undefined;
@@ -488,9 +497,41 @@ export class FeatureHubEventSourceClient implements EdgeService {
       this._lastEventId = undefined;
       this._needsFullSet = false;
 
-      this.close();
+      this.disconnect();
       this.init();
     }
+  }
+
+  /**
+   * Waits for the current context's features, which arrive on the stream some time after contextChange has
+   * opened it, or until the stream is closed or fails for good. The caller limits how long it waits.
+   */
+  awaitFeatures(): Promise<void> {
+    if (
+      this._repository.readyness === Readyness.Ready ||
+      this._environmentStale ||
+      this._failed ||
+      this._config.isClosed === true
+    ) {
+      return Promise.resolve();
+    }
+
+    if (this._awaiting === undefined) {
+      let settle!: () => void;
+      const promise = new Promise<void>((resolve) => (settle = resolve));
+      const onReadiness = (readiness: Readyness) => {
+        if (readiness === Readyness.Ready) done();
+      };
+      const done = () => {
+        this._awaiting = undefined;
+        this._repository.removeReadinessListener(onReadiness);
+        settle();
+      };
+      this._awaiting = { promise, done };
+      this._repository.addReadinessListener(onReadiness);
+    }
+
+    return this._awaiting?.promise ?? Promise.resolve();
   }
 
   poll(): Promise<void> {

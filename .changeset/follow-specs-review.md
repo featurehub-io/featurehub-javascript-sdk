@@ -8,12 +8,15 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.7.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.2.1:
+Follows FeatureHub protocol 1.9.0, feature store 1.5.1, rollout strategies 2.1.1 and feature snapshot protocol 2.2.1:
 
 **One context's values are no longer given to another**
 
 - `LocalSessionStore` keeps the features of each context apart when the API key is server-evaluated.
 - `build()` for a context whose features are still being fetched waits for them, where it used to return at once. If fetching them failed, calling it again fetches them again.
+- With a server-evaluated key and streaming, awaiting `build()` waits for the context's features. It returned before they arrived, so the next read had no value, or the one from before the change.
+- With a server-evaluated key, `build()` waits for up to 10 seconds (`ServerEvalFeatureContext.featuresTimeoutMs`), whether polling or streaming. With active polling it waited for as long as FeatureHub returned errors, even after the config was closed.
+- A `build()` overtaken by another change to the context waits for the newest change's features. It finished before they arrived, or never.
 - With catch-and-release, changing the context discards the updates held for the previous one.
 - `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
 
