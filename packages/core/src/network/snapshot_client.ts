@@ -16,6 +16,7 @@ import {
 import { decodeFeatureSnapshot } from "../feature_snapshot";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { SSEResultState } from "../models";
+import { encodeQueryComponent, ownParameters, sendableQuery, splitUrl } from "./request_url";
 
 export interface FeatureSnapshotClientOptions {
   /** the full URL of the snapshot server's features endpoint; it may already have query parameters */
@@ -43,10 +44,12 @@ const DEFAULT_INTERVAL_MS = 30000;
 
 /**
  * The URL for a context (feature-snapshot-protocol.yaml client.request.url_construction): the URL's own
- * query parameters, then each context attribute, a list as a repeated parameter; an attribute replaces a URL
- * parameter of the same name. With no attributes the URL is used as it is. The URL may be relative.
+ * query parameters as they are written, then the context attributes sorted by name, a list as a repeated
+ * parameter; an attribute replaces a URL parameter of the same name. With no attributes the URL is used as it
+ * is, only with the characters a query cannot have encoded. The URL may be relative.
  */
 export function snapshotRequestUrl(url: string, attributes: ContextRecord | undefined): string {
+  const [base, query] = splitUrl(url);
   const entries = Object.entries(attributes ?? {})
     .map(([key, value]) => {
       const values = (Array.isArray(value) ? value : [value])
@@ -57,21 +60,21 @@ export function snapshotRequestUrl(url: string, attributes: ContextRecord | unde
     .filter(([, values]) => values.length > 0);
 
   if (entries.length === 0) {
-    return url;
+    return url.includes("?") ? `${base}?${sendableQuery(query)}` : base;
   }
 
-  const hashAt = url.indexOf("#");
-  const withoutHash = hashAt === -1 ? url : url.substring(0, hashAt);
-  const queryAt = withoutHash.indexOf("?");
-  const base = queryAt === -1 ? withoutHash : withoutHash.substring(0, queryAt);
-  const params = new URLSearchParams(queryAt === -1 ? "" : withoutHash.substring(queryAt + 1));
+  const context = entries
+    .map(([key, values]) => [encodeQueryComponent(key), values] as const)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .flatMap(([key, values]) => values.map((v) => `${key}=${encodeQueryComponent(v)}`));
 
-  for (const [key, values] of entries) {
-    params.delete(key);
-    values.forEach((v) => params.append(key, v));
-  }
-
-  return `${base}?${params.toString()}`;
+  return `${base}?${[
+    ...ownParameters(
+      query,
+      entries.map(([key]) => key),
+    ),
+    ...context,
+  ].join("&")}`;
 }
 
 function extraHeaders(headers: ExtraHeaders | undefined): Record<string, string> {
@@ -113,7 +116,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   constructor(repository: InternalFeatureRepository, options: FeatureSnapshotClientOptions) {
     this._repository = repository;
     this._baseUrl = options.url;
-    this._requestUrl = options.url;
+    this._requestUrl = snapshotRequestUrl(options.url, undefined);
     this._sendContext = options.sendContext ?? true;
     this._intervalMs = validatePollInterval(options.intervalMs ?? DEFAULT_INTERVAL_MS);
     this._passive = options.passive ?? false;

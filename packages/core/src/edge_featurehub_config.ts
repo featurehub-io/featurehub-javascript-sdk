@@ -24,6 +24,7 @@ import {
 import type { FeatureValueInterceptor } from "./interceptors";
 import type { InternalFeatureRepository } from "./internal_feature_repository";
 import { FeatureHubNetwork } from "./network";
+import { ownParameters, splitUrl } from "./network/request_url";
 import {
   DefaultUsagePlugin,
   isUsageEventWithFeature,
@@ -42,7 +43,7 @@ export const defaultEdgeTypeProviderConfig: {
 };
 
 // the SDK's own query parameters, which a host's query string may not repeat
-const sdkQueryParameters = ["apikey", "contextsha", "sdk_version", "xfeaturehub"];
+const sdkQueryParameters = ["apiKey", "contextSha", "sdk_version", "xfeaturehub"];
 
 // this is an async plugin so the process of polling will become async
 class PassiveRestUsagePlugin extends DefaultUsagePlugin {
@@ -79,16 +80,6 @@ class NoopEdgeService implements EdgeService {
 }
 
 const noopEdgeServiceProvider: EdgeServiceProvider = () => new NoopEdgeService();
-
-// a host query parameter's name, decoded; one that is not valid percent-encoding is compared as written
-function queryName(parameter: string): string {
-  const name = parameter.split("=")[0]!;
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    return name;
-  }
-}
 
 export interface EdgeFeatureHubConfigOptions {
   /** get the features from a shared store alone: see {@link EdgeFeatureHubConfig.readOnly} */
@@ -210,19 +201,16 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._apiKey = apiKey;
     this._originalUrl = host;
 
-    // a host that already carries a query string keeps it, ahead of the SDK's parameters, which it may not
-    // repeat (featurehub-protocol.yaml featurehub_edge.query_parameters.host_query)
-    const queryAt = host.indexOf("?");
-    this._host = queryAt === -1 ? host : host.substring(0, queryAt);
-    this._hostQuery =
-      queryAt === -1
-        ? ""
-        : host
-            .substring(queryAt + 1)
-            .split("&")
-            .filter((p) => p.length > 0)
-            .filter((p) => !sdkQueryParameters.includes(queryName(p).toLowerCase()))
-            .join("&");
+    // featurehub-protocol.yaml featurehub_edge.request_url: a host that already carries a query string keeps it,
+    // ahead of the SDK's parameters, which it may not repeat
+    const [base, query] = splitUrl(host);
+    this._host = base.replace(/\/+$/, "");
+    // a host may be given with its /features, but a server can also be named features
+    if (this._host.endsWith("/features") && !this._host.endsWith("://features")) {
+      this._host = this._host.slice(0, -"/features".length).replace(/\/+$/, "");
+    }
+    this._host += "/";
+    this._hostQuery = ownParameters(query, sdkQueryParameters).join("&");
 
     fhLog.trace(
       `creating new featurehub config with edge type ${this._edgeType} and timeout ${this._timeout}.`,
@@ -231,14 +219,6 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._apiKeys = [apiKey];
 
     this._clientEval = this._apiKey.includes("*");
-
-    if (!this._host.endsWith("/")) {
-      this._host += "/";
-    }
-
-    if (this._host.endsWith("/features/")) {
-      this._host = this._host.substring(0, this._host.length - ("/features/".length - 1));
-    }
 
     this._url = this._host + "features/" + this._apiKey;
   }

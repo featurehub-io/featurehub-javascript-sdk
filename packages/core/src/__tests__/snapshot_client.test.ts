@@ -43,7 +43,7 @@ describe("snapshotRequestUrl", () => {
         country: "nz",
         tags: ["a", "b"],
       }),
-    ).toBe("https://my.app/api/features?app=web&userkey=fred&country=nz&tags=a&tags=b");
+    ).toBe("https://my.app/api/features?app=web&country=nz&tags=a&tags=b&userkey=fred");
   });
 
   it("uses the URL unchanged when the context has no attributes", () => {
@@ -63,7 +63,7 @@ describe("snapshotRequestUrl", () => {
 
   it("works with a relative URL", () => {
     expect(snapshotRequestUrl("/api/features?app=web", { userkey: "ling orm" })).toBe(
-      "/api/features?app=web&userkey=ling+orm",
+      "/api/features?app=web&userkey=ling%20orm",
     );
   });
 
@@ -158,7 +158,7 @@ describe("the snapshot client", () => {
       .userKey("lingling")
       .build();
 
-    expect(requests[0]!.url).toBe("/features?userkey=lingling&country=nz");
+    expect(requests[0]!.url).toBe("/features?country=nz&userkey=lingling");
     expect(requests[0]!.headers["accept"]).toBe("application/json");
     expect(context.getString("colour")).toBe("green");
     expect(config.readiness).toBe(Readyness.Ready);

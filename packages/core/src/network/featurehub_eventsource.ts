@@ -11,6 +11,7 @@ import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
+import { encodeQueryComponent } from "./request_url";
 
 export declare class EventSource {
   static readonly CLOSED: number;
@@ -152,7 +153,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
         ? url +
           (url.includes("?") ? "&" : "?") +
           "xfeaturehub=" +
-          encodeURIComponent(dict.headers["x-featurehub"] as string)
+          encodeQueryComponent(dict.headers["x-featurehub"] as string)
         : url;
     return new EventSource(realUrl, dict);
   };
