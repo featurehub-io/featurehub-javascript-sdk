@@ -3,7 +3,12 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-node-sdk";
+import {
+  defaultEdgeTypeProviderConfig,
+  EdgeFeatureHubConfig,
+  EdgeType,
+  Readyness,
+} from "featurehub-javascript-node-sdk";
 import { RedisSessionStoreClient } from "featurehub-store-redis";
 
 function required(name) {
@@ -56,6 +61,18 @@ if (!apiKey.includes("*")) {
 }
 
 const config = new EdgeFeatureHubConfig(required("FEATUREHUB_EDGE_URL"), apiKey);
+// Passive polling only asks FeatureHub again when a feature is read, and nothing here reads one. An interval of 0 asks once
+if (
+  config.edgeType === EdgeType.REST_PASSIVE ||
+  (config.edgeType === EdgeType.REST_ACTIVE &&
+    !defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds)
+) {
+  console.error(
+    "FEATUREHUB_CONNECT_TYPE must be streaming, or active with an interval of more than 0 in FEATUREHUB_CONNECT_INTERVAL",
+  );
+  process.exit(1);
+}
+
 const store = new RedisSessionStoreClient(redisOptions(), config, {
   prefix: process.env["FEATUREHUB_REDIS_PREFIX"] || "featurehub",
   delayInit: true,

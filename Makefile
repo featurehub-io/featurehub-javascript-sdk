@@ -24,8 +24,13 @@ test-state-service: image-state-service
 # after a release: see HOWTORELEASE.md
 publish-state-service:
 	@test -z "$$(git status --porcelain)" || { echo "there are uncommitted changes"; exit 1; }
-	@! docker manifest inspect $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) > /dev/null 2>&1 || \
-		{ echo "$(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) is already published"; exit 1; }
+	@if found=$$(docker manifest inspect $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) 2>&1); then \
+		echo "$(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) is already published"; exit 1; \
+	fi; \
+	case "$$found" in \
+		*"no such manifest"*|*"manifest unknown"*) ;; \
+		*) echo "cannot tell whether $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) is published: $$found"; exit 1 ;; \
+	esac
 	docker buildx build --platform linux/amd64,linux/arm64 -f state-service/Dockerfile \
 		-t $(STATE_SERVICE_IMAGE):$(STATE_SERVICE_VERSION) --push .
 

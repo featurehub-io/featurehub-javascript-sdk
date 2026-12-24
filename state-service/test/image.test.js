@@ -185,6 +185,20 @@ test("refuses to start without what it needs", async () => {
     fails(/must be a client evaluated API key/, "FEATUREHUB_CLIENT_API_KEY=omu/chago/juad"),
     fails(/must be a single API key/, `FEATUREHUB_CLIENT_API_KEY=${apiKey},omu/chago/ju*ad`),
     fails(/must be a single API key/, `FEATUREHUB_CLIENT_API_KEY=${apiKey} omu/chago/ju*ad`),
+    ...[
+      ["FEATUREHUB_CONNECT_TYPE=passive", "FEATUREHUB_CONNECT_INTERVAL=30s"],
+      ["FEATUREHUB_CONNECT_TYPE=active", "FEATUREHUB_CONNECT_INTERVAL=0"],
+      ["FEATUREHUB_CONNECT_INTERVAL=0s"],
+      ["FEATUREHUB_POLLING_INTERVAL=30s", "FEATUREHUB_POLLING_PASSIVE=true"],
+    ].map((connection) =>
+      fails(
+        /must be streaming, or active with an interval/,
+        `FEATUREHUB_CLIENT_API_KEY=${apiKey}`,
+        "FEATUREHUB_EDGE_URL=http://edge.invalid",
+        "FEATUREHUB_REDIS_URL=redis://redis.invalid",
+        ...connection,
+      ),
+    ),
     fails(
       /rediss:\/\//,
       `FEATUREHUB_CLIENT_API_KEY=${apiKey}`,

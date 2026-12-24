@@ -23,8 +23,8 @@ The image has the same version as the FeatureHub Node SDK (`featurehub-javascrip
 | `FEATUREHUB_CLIENT_API_KEY`   | required: a client evaluated API key (one containing a `*`), the same one the applications use. Only one: run a service for each environment |
 | `FEATUREHUB_REDIS_URL`        | required: the Redis to write to ([Connecting to Redis](#connecting-to-redis))                      |
 | `FEATUREHUB_REDIS_PREFIX`     | what the Redis keys start with, by default `featurehub`                                           |
-| `FEATUREHUB_CONNECT_TYPE`     | `streaming` (the default), or `active` to poll                                                    |
-| `FEATUREHUB_CONNECT_INTERVAL` | how often to poll, such as `30s`                                                                  |
+| `FEATUREHUB_CONNECT_TYPE`     | `streaming` (the default), or `active` to poll. The service refuses to start with `passive`, which would not keep Redis up to date                                                    |
+| `FEATUREHUB_CONNECT_INTERVAL` | how often to poll, such as `30s`; it must be more than 0                                                                  |
 | `PORT`                        | where the health check listens, by default 8098: every path returns 200 when the service is ready |
 
 Run one for each environment. Running several for the same environment is safe.
