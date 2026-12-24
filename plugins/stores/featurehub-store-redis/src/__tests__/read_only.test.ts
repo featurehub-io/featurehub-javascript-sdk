@@ -187,6 +187,7 @@ describe("a store with a read-only config", () => {
     ["loses the features but not the sha", (r) => r.data.set(SHA, "2") && r.data.delete(KEY)],
     ["holds broken JSON", (r) => r.data.set(SHA, "2").set(KEY, "[{")],
     ["holds null", (r) => r.data.set(SHA, "2").set(KEY, "null")],
+    ["holds only an invalid feature", (r) => r.data.set(SHA, "2").set(KEY, "[{}]")],
     ["holds something else", (r) => r.data.set(SHA, "2").set(KEY, '["ling"]')],
   ])("keeps its features when Redis %s, and then follows it again", async (_what, damage) => {
     redis.hold("1", [feat("ling", 1, "mango")]);

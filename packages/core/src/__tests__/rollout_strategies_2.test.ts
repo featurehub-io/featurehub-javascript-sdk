@@ -74,6 +74,19 @@ describe("rollout-strategies.yaml 2.0.0 matchers", () => {
       expect(matches(T.SemanticVersion, conditional, values, supplied)).toBe(result);
     });
 
+    // as node-semver, which the specification follows
+    it.each(["", " "])("takes the blank range '%s' as every release", (range) => {
+      expect(matches(T.SemanticVersion, C.Includes, [range], "1.2.3")).toBe(true);
+      expect(matches(T.SemanticVersion, C.Excludes, [range], "1.2.3")).toBe(false);
+      expect(matches(T.SemanticVersion, C.Includes, [range], "1.2.3-beta")).toBe(false);
+    });
+
+    it("does not take a part above 9007199254740991 as a version", () => {
+      const [largest, larger] = ["9007199254740991.0.0", "9007199254740992.0.0"];
+      expect(matches(T.SemanticVersion, C.Equals, [largest], largest)).toBe(true);
+      expect(matches(T.SemanticVersion, C.Equals, [larger], larger)).toBe(false);
+    });
+
     it("orders pre-releases by SemVer precedence and ignores build metadata", () => {
       expect(matches(T.SemanticVersion, C.Less, ["1.2.3"], "1.2.3-beta")).toBe(true);
       expect(matches(T.SemanticVersion, C.Less, ["1.2.3-beta.10"], "1.2.3-beta.2")).toBe(true);

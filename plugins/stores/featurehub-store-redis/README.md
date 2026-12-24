@@ -156,7 +156,7 @@ application carries on with the features from FeatureHub; call `init()` to try a
 connection drops, the store logs the error and the Redis client reconnects. Updates received meanwhile are
 written once it has. If Redis comes back without the features, the next update from FeatureHub writes them:
 the periodic refresh, and the one on reconnecting, only read. If the store is closed while the connection is down, it
-disconnects at once, and updates that are waiting are not written.
+disconnects at once (within 5 seconds for a cluster), and updates that are waiting are not written.
 
 ---
 

@@ -435,6 +435,8 @@ describe("a streaming event that cannot be read", () => {
     ["delete_feature", "null"],
     ["feature", "[]"],
     ["features", ""],
+    ["features", "[null]"],
+    ["features", "[[]]"],
   ])("leaves no id to send until there is a full set (%s: %s)", (name, data) => {
     expect(client.lastEventId).toBe("1");
     send(name, data, "2");
@@ -447,6 +449,22 @@ describe("a streaming event that cannot be read", () => {
     send("features", [feat("1", 2, "durian")], "4");
     expect(client.lastEventId).toBe("4");
   });
+});
+
+it("still awaits a plan's features when a listener changes the plan as another's arrive", () => {
+  const repo = new ClientFeatureRepository();
+  let plan = "free";
+  repo.feature("ling").addListener(() => {
+    if (plan === "paid") return;
+    plan = "paid";
+    repo.notReady();
+  });
+  repo.notify(SSEResultState.Features, [feat("1", 5, "mango")], "test");
+  expect(repo.readyness).toBe(Readyness.Stale);
+  // the paid plan's, whatever the version
+  repo.notify(SSEResultState.Features, [feat("1", 4, "durian")], "test");
+  expect(repo.readyness).toBe(Readyness.Ready);
+  expect(repo.getString("ling")).toBe("durian");
 });
 
 describe("a listener that follows the context", () => {

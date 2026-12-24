@@ -626,9 +626,6 @@ importers:
       netmask:
         specifier: ^2.0.2
         version: 2.0.2
-      semver-compare:
-        specifier: ^1.0.0
-        version: 1.0.0
     devDependencies:
       '@fluffy-spoon/substitute':
         specifier: ^1.208.0
@@ -642,9 +639,6 @@ importers:
       '@types/node':
         specifier: catalog:node
         version: 22.18.10
-      '@types/semver-compare':
-        specifier: ^1.0.3
-        version: 1.0.3
       '@vitest/coverage-istanbul':
         specifier: catalog:vitest
         version: 4.1.12(vitest@4.1.12)
@@ -2880,9 +2874,6 @@ packages:
   '@types/react@19.2.2':
     resolution: {integrity: sha512-6mDvHUFSjyT2B2yeNx2nUgMxh9LtOWvkhIU3uePn2I2oyNymUAX1NIsdgviM4CH+JSrp2D2hsMvJOkxY+0wNRA==}
 
-  '@types/semver-compare@1.0.3':
-    resolution: {integrity: sha512-mVZkB2QjXmZhh+MrtwMlJ8BqUnmbiSkpd88uOWskfwB8yitBT0tBRAKt+41VRgZD9zr9Sc+Xs02qGgvzd1Rq/Q==}
-
   '@types/semver@7.8.0':
     resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
@@ -5003,9 +4994,6 @@ packages:
 
   seed-random@2.2.0:
     resolution: {integrity: sha512-34EQV6AAHQGhoc0tn/96a9Fsi6v2xdqe/dMUwljGRaFOzR3EgRmECvD0O8vi8X+/uQ50LGHfkNu/Eue5TPKZkQ==}
-
-  semver-compare@1.0.0:
-    resolution: {integrity: sha512-YM3/ITh2MJ5MtzaM429anh+x2jiLVjqILF4m4oyQB18W7Ggea7BfqdH/wGMK7dDiMghv/6WG7znWMwUDzJiXow==}
 
   semver@6.3.2:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
@@ -7675,8 +7663,6 @@ snapshots:
     dependencies:
       csstype: 3.2.3
 
-  '@types/semver-compare@1.0.3': {}
-
   '@types/semver@7.8.0': {}
 
   '@types/send@0.17.6':
@@ -10030,8 +10016,6 @@ snapshots:
   scheduler@0.27.0: {}
 
   seed-random@2.2.0: {}
-
-  semver-compare@1.0.0: {}
 
   semver@6.3.2: {}
 

@@ -1,7 +1,8 @@
 /**
  * The snapshot server's store (feature-snapshot-protocol.yaml server.snapshot_store): a feature store that
- * follows the repository's raw feature updates, keeps its own copy of the features with their sha, and turns them into a snapshot for each request's context. It is the only place in the SDK that
- * computes a snapshot's sha or assembles a snapshot; the core SDK (and so every client) has neither.
+ * follows the repository's raw feature updates, keeps its own copy of the features with their sha, and turns them
+ * into a snapshot for each request's context. It is the only place in the SDK that computes a snapshot's sha or
+ * assembles a snapshot; the core SDK (and so every client) has neither.
  */
 import { createHash } from "node:crypto";
 
@@ -154,8 +155,21 @@ export function snapshotSha(featuresInput: string, evaluated: boolean, header?: 
  * DATE or DATETIME attribute the context does not supply, which uses the current time, can change an evaluated
  * snapshot without changing its ETag (encoding.etag.not_time_aware).
  */
+export function snapshotEtag(sha: string): string;
+/** @deprecated the ETag is made of the sha alone: the other arguments are not used */
+export function snapshotEtag(
+  sha: string,
+  evaluated: boolean,
+  boundaries: ReadonlyArray<number>,
+  now: number,
+): string;
 export function snapshotEtag(sha: string): string {
   return `"${sha}"`;
+}
+
+/** @deprecated the ETag has no clock part any more, so there are none: it is always empty */
+export function clockBoundaries(_features: Iterable<FeatureState>): Array<number> {
+  return [];
 }
 
 // the context the strategy matcher reads, as a client context would give it

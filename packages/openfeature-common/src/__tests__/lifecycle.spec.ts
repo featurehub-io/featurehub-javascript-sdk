@@ -124,6 +124,10 @@ class TestProvider extends FeatureHubProviderCore<TestOptions> {
     return this.awaitReady(this.fake.asConfig());
   }
 
+  contextSettled(): void {
+    this.repeatStale();
+  }
+
   resolvable(): boolean {
     return this.ready;
   }
@@ -372,6 +376,43 @@ describe("provider lifecycle across a failed start and a restart", () => {
     second.stopConnection("EnvironmentStale");
     expect(provider.events()).toEqual(["PROVIDER_STALE"]);
   });
+});
+
+describe("a STALE that is still to be told", () => {
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  async function stopped(when: "with the first features" | "before a context change") {
+    const first = new FakeConfig();
+    const provider = new TestProvider(first);
+    provider.start();
+    if (when === "with the first features") {
+      first.stopConnection("ConnectionFailed");
+      await provider.readyUp();
+    } else {
+      await provider.readyUp();
+      first.stopConnection("ConnectionFailed");
+      provider.contextSettled();
+    }
+    provider.emitted.length = 0;
+    return provider;
+  }
+
+  it.each(["with the first features", "before a context change"] as const)(
+    "is told, unless the provider has been started again (stopped %s)",
+    async (when) => {
+      const provider = await stopped(when);
+      await later();
+      expect(provider.events()).toEqual(["PROVIDER_STALE"]);
+
+      const restarted = await stopped(when);
+      await restarted.onClose();
+      restarted.fake = new FakeConfig();
+      restarted.start();
+      await restarted.readyUp();
+      await later();
+      expect(restarted.events()).toEqual([]);
+    },
+  );
 });
 
 // featurehub-protocol.yaml providers.events

@@ -13,7 +13,7 @@ import {
 import { WatchError } from "redis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RedisSessionStoreUrl } from "../redis_session_store";
+import { RedisSessionStoreCluster, RedisSessionStoreUrl } from "../redis_session_store";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -1308,6 +1308,111 @@ describe("RedisSessionStore", () => {
   });
 
   // featurehub-protocol.yaml encoding.sha: ordered by code unit, not by locale
+  it.each(["[{}]", "[null]", "{}"])(
+    "keeps its features when Redis holds %s, and loads them once repaired with the same sha",
+    async (damaged) => {
+      const ling = feat({ id: "ling", key: "ling" });
+      seedRedis(redis, [ling]);
+      const { store } = makeStore(redis, repo);
+      await store.init();
+
+      const newer = [{ ...ling, version: 2, value: false }];
+      seedRedis(redis, newer);
+      redis.store.set(`featurehub_${ENV_ID}`, damaged);
+      redis.emit("ready");
+      await flushAsync();
+      expect(repo.getFlag("ling")).toBe(true);
+
+      seedRedis(redis, newer);
+      redis.emit("ready");
+      await flushAsync();
+      expect(repo.getFlag("ling")).toBe(false);
+      store.close();
+    },
+  );
+
+  // its writes are not atomic, and its client has no isReady
+  describe("with a cluster", () => {
+    class FakeCluster extends FakeRedis {
+      hung = false;
+      private readonly waiting: Array<(e: Error) => void> = [];
+
+      override get isReady(): boolean {
+        return undefined as unknown as boolean;
+      }
+
+      override get(key: string): Promise<string | null> {
+        if (this.hung) return new Promise((_, reject) => this.waiting.push(reject));
+        return super.get(key);
+      }
+
+      override destroy(): void {
+        super.destroy();
+        this.waiting.splice(0).forEach((fail) => fail(new Error("disconnected")));
+      }
+    }
+
+    async function start() {
+      const cluster = new FakeCluster();
+      const ling = feat({ id: "ling", key: "ling" });
+      const orm = feat({ id: "orm", key: "orm" });
+      seedRedis(cluster, [ling, orm]);
+      const store = new RedisSessionStoreCluster({ rootNodes: [] }, makeConfig(repo), {
+        delayInit: true,
+        backoffTimeout: 0,
+      });
+      (store as unknown as { _client: FakeRedis })._client = cluster;
+      await store.init();
+      return { cluster, store, ling, orm };
+    }
+
+    it("puts the sha right when a deletion failed before writing it", async () => {
+      vi.useFakeTimers();
+      const { cluster, store, ling, orm } = await start();
+      const set = cluster.set.bind(cluster);
+      let failures = 1;
+      vi.spyOn(cluster, "set").mockImplementation(async (key, value) => {
+        if (key.endsWith("_sha") && failures-- > 0) throw new Error("read ECONNRESET");
+        return set(key, value);
+      });
+
+      store.deleteFeature(orm, "streaming");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(JSON.parse(cluster.store.get(`featurehub_${ENV_ID}`)!)).toEqual([ling]);
+      expect(cluster.store.get(`featurehub_${ENV_ID}_sha`)).toBe(computeSha([ling]));
+      store.close();
+      vi.useRealTimers();
+    });
+
+    it("disconnects when it is closed while the connection is down", async () => {
+      vi.useFakeTimers();
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { cluster, store, orm } = await start();
+      cluster.hung = true;
+      store.processUpdate({ ...orm, version: 2 }, "streaming");
+      await vi.advanceTimersByTimeAsync(10);
+      store.close();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(cluster.isOpen).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      error.mockRestore();
+      vi.useRealTimers();
+    });
+
+    it("writes what it was given, then disconnects, when it is closed", async () => {
+      vi.useFakeTimers();
+      const { cluster, store, ling, orm } = await start();
+      const newer = { ...orm, version: 2 };
+      store.processUpdate(newer, "streaming");
+      store.close();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(cluster.isOpen).toBe(false);
+      expect(cluster.store.get(`featurehub_${ENV_ID}_sha`)).toBe(computeSha([ling, newer]));
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+    });
+  });
+
   it("sorts ids by code unit for the sha", async () => {
     const { store } = makeStore(redis, repo);
     await store.init();

@@ -169,3 +169,28 @@ export function deletedFeature(
   );
   return found && (!deleted.version || deleted.version >= versionOf(found)) ? found : undefined;
 }
+
+/** a feature without a key, version or type is invalid: it is not applied, and in a full set its key
+ * counts as not in the set */
+export function isValidFeature(f: FeatureState | undefined | null): f is FeatureState {
+  return (
+    f !== undefined &&
+    f !== null &&
+    f.key !== undefined &&
+    f.version !== undefined &&
+    f.version !== null &&
+    f.type !== undefined &&
+    f.type !== null
+  );
+}
+
+/**
+ * The valid features of what a store holds, or undefined if it is unreadable: not a list, or one with entries but no
+ * valid feature. That is damage, not an empty set, which would remove every feature (feature-store.yaml
+ * repository_rules store-set-with-nothing-valid).
+ */
+export function readStoredFeatures(stored: unknown): FeatureState[] | undefined {
+  if (!Array.isArray(stored)) return undefined;
+  const valid = (stored as FeatureState[]).filter(isValidFeature);
+  return valid.length === 0 && stored.length > 0 ? undefined : valid;
+}

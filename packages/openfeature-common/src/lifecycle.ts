@@ -360,7 +360,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (stopped) {
       this.stopped = true;
       // after the SDK's own READY, which it emits once initialize has resolved
-      setTimeout(() => this.emitStale(), 0);
+      this.emitStaleLater(cfg, false);
     }
   }
 
@@ -639,8 +639,14 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       return;
     }
     // after OpenFeature's own event, which it emits once the change has settled
+    this.emitStaleLater(this.config, true);
+  }
+
+  /** the provider may have been closed by then, and initialised again with a config that has not stopped */
+  private emitStaleLater(cfg: FeatureHubConfig | undefined, again: boolean): void {
     setTimeout(() => {
-      this.staleEmitted = false;
+      if (this.config !== cfg || !this.stopped) return;
+      if (again) this.staleEmitted = false;
       this.emitStale();
     }, 0);
   }

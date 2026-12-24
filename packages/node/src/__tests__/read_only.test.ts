@@ -27,6 +27,18 @@ describe("a read-only node config", () => {
     expect(EdgeFeatureHubConfig.readOnly("omu/uni/fi*ona").environmentId).toBe("uni");
   });
 
+  it.each([
+    ["FEATUREHUB_CONNECT_INTERVAL", "kwong"],
+    ["FEATUREHUB_CONNECT_TYPE", "kwong"],
+    ["FEATUREHUB_POLLING_INTERVAL", "kwong"],
+  ])("ignores an invalid %s, which other configs refuse", async (name, value) => {
+    vi.stubEnv(name, value);
+    const { EdgeFeatureHubConfig } = await sdkWith("lingling/kwong/ling*orm", "");
+    expect(EdgeFeatureHubConfig.readOnly().isReadOnly).toBe(true);
+    expect(() => new EdgeFeatureHubConfig()).toThrow(name);
+    expect(() => EdgeFeatureHubConfig.config()).toThrow(name);
+  });
+
   it("does not use FEATUREHUB_SERVER_API_KEY", async () => {
     const { EdgeFeatureHubConfig } = await sdkWith("", "lingling/kwong/orm");
     expect(() => EdgeFeatureHubConfig.readOnly()).toThrow(/needs an API key/);

@@ -10,6 +10,7 @@ import {
   type FeatureUpdateOrigin,
   isSameFeature,
   isStoreSource,
+  isValidFeature,
   updatedFeatures,
 } from "./feature_set";
 import type { FeatureStateHolder } from "./feature_state";
@@ -178,10 +179,15 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
         case SSEResultState.Feature:
           {
             const fs = data as FeatureState;
-            if (!ClientFeatureRepository.isValidFeature(fs)) {
+            if (!isValidFeature(fs)) {
               fhLog.error(`ignoring an invalid feature from ${source}`);
               break;
             }
+
+            // queued first: a listener told below may change the context, and this is for the one before
+            this._rawUpdateListeners
+              .values()
+              .forEach((rul) => void Promise.resolve().then(() => rul.processUpdate(fs, source)));
 
             const origin = this._origin(source, false);
             if (this._holdsPreviousContext()) {
@@ -191,10 +197,6 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             } else if (this._apply([fs], origin)) {
               this.triggerNewStateAvailable();
             }
-
-            this._rawUpdateListeners
-              .values()
-              .forEach((rul) => void Promise.resolve().then(() => rul.processUpdate(fs, source)));
           }
           break;
         case SSEResultState.Features:
@@ -205,9 +207,13 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               break;
             }
 
-            const features = (data as FeatureState[]).filter(
-              ClientFeatureRepository.isValidFeature,
-            );
+            const features = (data as FeatureState[]).filter(isValidFeature);
+            // queued first, as for a single feature
+            this._rawUpdateListeners
+              .values()
+              .forEach(
+                (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
+              );
             const fromStore = isStoreSource(source);
             const origin = this._origin(source, true);
             // FeatureHub's first features replace a store's, rather than being held back
@@ -218,26 +224,17 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             }
             if (this.hasReceivedInitialState && catches && !this._contextChanging) {
               this._holdBack(features, origin);
-              this._rawUpdateListeners
-                .values()
-                .forEach(
-                  (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
-                );
             } else {
               if (this._contextChanging) {
                 // for the previous context: releasing them would put its values back
                 this._heldBack = undefined;
               }
-              const updated = this._apply(features, origin);
-              this._rawUpdateListeners
-                .values()
-                .forEach(
-                  (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
-                );
-              const firstState = !this.hasReceivedInitialState;
+              // before it is applied, as a listener told of a change may change the context again
               const wasContextChanging = this._contextChanging;
-              this.hasReceivedInitialState = true;
               this._contextChanging = false;
+              const updated = this._apply(features, origin);
+              const firstState = !this.hasReceivedInitialState;
+              this.hasReceivedInitialState = true;
               // a store's features are the new context's too, and as at the start, FeatureHub's first ones replace them
               if (fromStore && wasContextChanging) this._connectionHasAnswered = false;
 
@@ -483,8 +480,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       return Readyness.Failed; // final
     }
 
-    // nothing will bring the features up to date again
-    return this._connectionFailed || this._environmentStale ? Readyness.Stale : Readyness.Ready;
+    // they are already the previous context's, or nothing will bring them up to date again
+    return this._contextChanging || this._connectionFailed || this._environmentStale
+      ? Readyness.Stale
+      : Readyness.Ready;
   }
 
   /** returns true if readiness changed */
@@ -493,20 +492,6 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
 
     this.readynessState = readiness;
     return true;
-  }
-
-  /** a feature without a key, version or type is invalid: it is not applied, and in a full set its key
-   * counts as not in the set */
-  private static isValidFeature(f: FeatureState | undefined | null): f is FeatureState {
-    return (
-      f !== undefined &&
-      f !== null &&
-      f.key !== undefined &&
-      f.version !== undefined &&
-      f.version !== null &&
-      f.type !== undefined &&
-      f.type !== null
-    );
   }
 
   public broadcastReadynessState(firstState: boolean): void {

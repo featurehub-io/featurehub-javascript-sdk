@@ -559,3 +559,9 @@ it("follows a change of only a feature's strategies", async () => {
   expect(snapshot.features[0]!.strategies).toEqual(strategies);
   config.close();
 });
+
+it("keeps the exports a clock part of the ETag needed", async () => {
+  const { clockBoundaries, snapshotEtag } = await import("../index");
+  expect(clockBoundaries([])).toEqual([]);
+  expect(snapshotEtag("kwong", true, [1], 2)).toBe(snapshotEtag("kwong"));
+});

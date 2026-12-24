@@ -297,9 +297,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private readFeatures(name: string, text: string): unknown {
     try {
       const data: unknown = JSON.parse(text);
-      const isList = Array.isArray(data);
+      const isObject = (value: unknown) =>
+        typeof value === "object" && value !== null && !Array.isArray(value);
       if (
-        name === SSEResultState.Features ? !isList : isList || !data || typeof data !== "object"
+        name === SSEResultState.Features
+          ? !Array.isArray(data) || !data.every(isObject)
+          : !isObject(data)
       ) {
         throw new Error(`the data of a ${name} event is not what it should be`);
       }
@@ -546,7 +549,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
    * opened it, or until the stream is closed or fails for good. The caller limits how long it waits.
    */
   awaitFeatures(): Promise<void> {
+    const connected =
+      this.eventSource !== undefined ||
+      this._reconnectTimer !== undefined ||
+      this._change !== undefined;
     if (
+      !connected || // closed, so nothing will come
       this._repository.readyness === Readyness.Ready ||
       this._environmentStale ||
       this._failed ||

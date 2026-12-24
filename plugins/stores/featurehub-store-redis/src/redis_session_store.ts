@@ -8,6 +8,7 @@ import {
   type InternalFeatureRepository,
   InvalidConfigurationError,
   type RawUpdateFeatureListener,
+  readStoredFeatures,
   SSEResultState,
 } from "featurehub-javascript-core-sdk";
 import {
@@ -52,6 +53,9 @@ const DEFAULTS: Required<RedisSessionStoreOptions> = {
 
 // with a read-only config it is how long a change takes to arrive, as nothing else brings one
 const READ_ONLY_REFRESH_TIMEOUT = 5;
+
+// how long a closed store waits for a cluster to take what is still to be written
+const CLUSTER_CLOSE_LIMIT_MS = 5000;
 
 // setInterval takes no longer, and would otherwise run without pause
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
@@ -208,8 +212,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       return null;
     }
     try {
-      const features = JSON.parse(raw);
-      return Array.isArray(features) ? (features as FeatureState[]) : null;
+      return readStoredFeatures(JSON.parse(raw)) ?? null;
     } catch {
       return null;
     }
@@ -363,8 +366,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
         new Set(),
       );
       this._repository?.notify(SSEResultState.Features, this._known, REDIS_STORE_SOURCE);
+      // not if they could not be read, as they may be repaired with the same sha
+      this._lastSha = currentSha;
     }
-    this._lastSha = currentSha;
   }
 
   // ── read-only mode ───────────────────────────────────────────────────────
@@ -410,7 +414,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
     const features = this._parseFeatures(raw);
     if (this._closed || sha === null) return;
-    if (!features?.every((f) => typeof f === "object" && f !== null)) {
+    if (!features) {
       fhLog.warn(
         "RedisSessionStore: the features in redis are missing or unreadable, ignoring them",
       );
@@ -462,8 +466,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private async _handleDeleteFeature(feature: FeatureState): Promise<void> {
     const stored = await this._readFeaturesFromRedis();
     const removed = (stored ?? this._lastFeatures ?? []).filter((f) => this._isSame(f, feature));
-    // if Redis has lost them all, the rest are written
-    if (removed.length > 0 || stored === null) {
+    // if Redis has lost them all, the rest are written. In a cluster an attempt can have removed it and failed before
+    // the sha, which is then put right
+    if (removed.length > 0 || stored === null || this._isCluster) {
       await this._storeFeatures([], new Set(removed.map((f) => f.id)));
     }
   }
@@ -616,13 +621,21 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
   }
 
+  private _destroy(): void {
+    try {
+      if (this._client.isOpen) this._client.destroy();
+    } catch (e) {
+      fhLog.error("RedisSessionStore: could not disconnect", e);
+    }
+  }
+
   get connected(): boolean {
     return this._active && (this._client.isReady ?? this._client.isOpen);
   }
 
   /**
    * Stop following the repository, and disconnect from Redis once the updates already received are written, or at once
-   * if the connection is down. A closed store cannot be used again.
+   * if the connection is down (within 5 seconds for a cluster). A closed store cannot be used again.
    */
   close(): void {
     if (this._closed) return;
@@ -638,12 +651,17 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
     // when it is still connecting, init() disconnects
     if (this._attached) this._abandon();
+    // a cluster client does not say whether its connections are down
+    const limit = this._isCluster
+      ? setTimeout(() => this._destroy(), CLUSTER_CLOSE_LIMIT_MS)
+      : undefined;
     this._queue = this._queue
       .then(() => this._disconnect())
       .catch((e) => {
         fhLog.error("RedisSessionStore: could not disconnect cleanly", e);
-        if (this._client.isOpen) this._client.destroy();
-      });
+        this._destroy();
+      })
+      .finally(() => clearTimeout(limit));
   }
 
   configChanged(): void {

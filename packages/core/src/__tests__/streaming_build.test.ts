@@ -141,12 +141,21 @@ describe("build() with streaming and a server-evaluated key", () => {
     ["FeatureHub refuses the connection", (stream) => stream.send("failure", null)],
     ["the environment is stale", (stream) => stream.send("config", { "edge.stale": true })],
     ["the config is closed", () => config.forceClose()],
+    ["the connection is closed", () => config.closeEdge()],
   ])("stops waiting when %s", async (_name, end) => {
     const build = config.newContext().attributeValue("plan", "free").build();
     expect(await finished(build)).toBe(false);
 
     end(streams[0]!);
     expect(await finished(build)).toBe(true);
+  });
+
+  it("does not start to wait when the connection is closed while the context is on its way", async () => {
+    const build = config.newContext().attributeValue("plan", "free").build();
+    await Promise.resolve();
+    config.closeEdge();
+    expect(await finished(build)).toBe(true);
+    expect(streams).toEqual([]);
   });
 
   it("does not wait again once stopped for good", async () => {

@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.16.0, feature store 1.6.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.16.1, feature store 1.7.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -37,7 +37,11 @@ Follows FeatureHub protocol 1.16.0, feature store 1.6.0, rollout strategies 2.1.
 - The snapshot client never sends an application's own `If-None-Match`. A 304 to its first request left it with no features.
 - The OpenFeature web provider reports `ERROR` for a context FeatureHub cannot represent, until it is given a valid one. The end of an earlier change could report it as ready, and an invalid context to start with left it unusable. With a client-evaluated key only the resolutions are errors.
 - Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
-- The local storage store ignores a late update that is older than what it holds.
+- The local storage store ignores a late update that is older than what it holds, and does not store a lone update as if it were every feature.
+- Features that arrive just as the context changes are stored for the context they were evaluated for. If a feature listener changed the context, they were also taken for the new context's, so `build()` did not wait.
+- `build()` returns at once if its stream is closed. It waited for 10 seconds.
+- The Node SDK can be loaded with an invalid `FEATUREHUB_CONNECT_TYPE` or `FEATUREHUB_CONNECT_INTERVAL`, which a read-only config does not use. Creating any other config with one is an error.
+- An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.
 - A feature deleted and made again with the same key replaces the old one. It kept its old value until its version passed the old feature's.
 - After a streaming event that cannot be read, Node reconnects without a `Last-Event-ID`, so that the lost change arrives.
 - The snapshot client is ready again after going back to a context when another's request failed.
@@ -61,6 +65,8 @@ Follows FeatureHub protocol 1.16.0, feature store 1.6.0, rollout strategies 2.1.
 **Redis store**
 
 - A refresh no longer undoes a rename or a change of type that FeatureHub has sent.
+- Stored features of which none is valid, such as `[{}]`, are ignored, rather than removing every feature. This goes for the local storage store too.
+- With a cluster, a deletion that was interrupted corrects the stored sha when it is retried, so that other processes see it, and closing the store while the connection is down disconnects within 5 seconds. It never did.
 - With a read-only config, Redis's features always win over another store's.
 - It refuses a config with several API keys, as they are different environments.
 - `refreshTimeout` must be more than 0, and `retryUpdateCount: 0` means a single attempt. It used to stop the store loading and disconnecting.

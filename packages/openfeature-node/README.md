@@ -80,7 +80,11 @@ Giving only one of the host and key is an error.
 
 ### Read-only: features from Redis alone
 
-With `readOnly`, the provider gets its features from a shared Redis store, which it only reads, and never connects to FeatureHub. Something else has to keep Redis up to date: another process with a FeatureHub connection and a Redis store.
+With `readOnly`, the provider gets its features from a shared Redis store, which it only reads, and never connects to FeatureHub. Something else has to keep Redis up to date: another process with a FeatureHub connection and a Redis store. The store is a package of its own:
+
+```sh
+npm install featurehub-store-redis
+```
 
 ```ts
 import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
