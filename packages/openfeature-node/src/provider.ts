@@ -8,11 +8,7 @@ import type {
 } from "@openfeature/server-sdk";
 import { OpenFeatureEventEmitter } from "@openfeature/server-sdk";
 import type { FeatureHubConfig } from "featurehub-javascript-node-sdk";
-import {
-  EdgeFeatureHubConfig,
-  Readyness,
-  ServerEvalFeatureContext,
-} from "featurehub-javascript-node-sdk";
+import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-node-sdk";
 import {
   type BaseProviderOptions,
   captureFeature,
@@ -92,8 +88,6 @@ export class FeatureHubProvider
 
   /** the last of the resolutions waiting to use the one active context (server-evaluated keys) */
   private turns: Promise<unknown> = Promise.resolve();
-  /** the only request there will be for the active context's features has failed (an interval of 0) */
-  private requestFailed = false;
 
   /**
    * Settings not given in code come from the environment, setting by setting (featurehub-protocol.yaml
@@ -142,7 +136,7 @@ export class FeatureHubProvider
     const changed = this.changeContext(cfg, context);
     // often there is only a global context by now, so the first resolution says who the user is
     if (contextUser(context) === undefined) this.noUserYet();
-    await this.within(deadline, changed);
+    await this.changeContextBy(deadline, cfg, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
   }
 
@@ -291,19 +285,7 @@ export class FeatureHubProvider
       throw this.contextNotReady(); // nothing can be fetched
     }
     if (this.activeSignature !== signature) {
-      this.requestFailed = false;
-      const asked = Date.now();
-      let answered = false;
-      await this.within(
-        deadline,
-        this.changeContext(cfg, context).then(() => (answered = true)),
-      );
-      // build() also ends if the answer takes too long, but then it may still come
-      this.requestFailed =
-        answered &&
-        cfg.pollsOnce === true &&
-        cfg.readiness !== Readyness.Ready &&
-        Date.now() - asked < ServerEvalFeatureContext.featuresTimeoutMs;
+      await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
     }
     // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
     if (this.requestFailed && cfg.readiness !== Readyness.Ready) {

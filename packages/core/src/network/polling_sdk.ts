@@ -332,7 +332,13 @@ export class PollingBase implements PollingService {
    * (a proxy, a gateway) and is an error, as a network error is: nothing is applied and the next poll retries.
    */
   public static decodeEnvironments(body: string): FeatureEnvironmentCollection[] {
-    const decoded: unknown = JSON.parse(body);
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(body);
+    } catch {
+      // the parser's error quotes the body, and an error page can repeat the URL that was asked for
+      throw new Error("FeatureHub responded with something that is not JSON");
+    }
 
     if (!Array.isArray(decoded)) {
       throw new Error("FeatureHub responded with something other than an array of environments");

@@ -631,20 +631,24 @@ describe("a context change whose features arrive late", () => {
     await OpenFeature.setProviderAndWait(domain, provider);
 
     await OpenFeature.setContext(domain, { plan: "paid" });
-    expect(client.getStringDetails("kwong_pastry", "chago").errorCode).toBe(
-      ErrorCode.PROVIDER_NOT_READY,
-    );
+    // read in the very millisecond the wait ended
+    const { contextChangedAt } = provider as unknown as { contextChangedAt: number };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(contextChangedAt + 60);
+    const details = client.getStringDetails("kwong_pastry", "chago");
+    clock.mockRestore();
+    expect(details.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
     expect(changed).toEqual([]);
     answer("durian");
     await tick();
     expect(changed).toEqual([["kwong_pastry"]]);
     expect(client.getStringValue("kwong_pastry", "chago")).toBe("durian");
 
-    const inTime = OpenFeature.setContext(domain, { targetingKey: "fiona" });
+    const inTime = OpenFeature.setContext(domain, { plan: "gold" });
     await tick();
     answer("tofu");
     await inTime;
     await tick();
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe("tofu");
     expect(changed.length).toBe(1);
   });
 });

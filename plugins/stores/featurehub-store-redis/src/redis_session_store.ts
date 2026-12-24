@@ -21,6 +21,13 @@ import {
 
 const REDIS_STORE_SOURCE = "redis-store";
 
+/** The error for a URL that is not valid has the URL in it, whose password must not be logged */
+function withoutUrl(e: unknown): unknown {
+  return (e as { input?: unknown } | undefined)?.input === undefined
+    ? e
+    : new InvalidConfigurationError("the Redis URL is not valid");
+}
+
 // only FeatureHub's own features are shared: not those this store loaded, nor another store's (a local YAML file,
 // say)
 const STORE_SOURCES = new Set([
@@ -167,7 +174,11 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
 
     // it throws if what it is given is invalid, and then the config must not be left with half a store
-    this._client = createRedis();
+    try {
+      this._client = createRedis();
+    } catch (e) {
+      throw withoutUrl(e);
+    }
     this._isCluster = isCluster;
 
     if (this._readOnly) config.addReadOnlyStore?.(this);
@@ -359,7 +370,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       this._client.isOpen
         ? `RedisSessionStore: ${what} exhausted its retries — giving up`
         : `RedisSessionStore: ${what} was not finished before disconnecting`,
-      error,
+      withoutUrl(error),
     );
     return false;
   }
@@ -407,7 +418,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     this._reading ??= this._readIfChanged()
       .catch((e) => {
         if (!this._closed) {
-          fhLog.error("RedisSessionStore: could not read the features, and will try again", e);
+          fhLog.error(
+            "RedisSessionStore: could not read the features, and will try again",
+            withoutUrl(e),
+          );
         }
       })
       .finally(() => {
@@ -520,7 +534,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   /** init() for a constructor, which has no caller to tell: without the store, features still come from FeatureHub */
   private _initInBackground(): void {
     this.init().catch((e) => {
-      fhLog.error("RedisSessionStore: could not initialise, carrying on without the store", e);
+      fhLog.error(
+        "RedisSessionStore: could not initialise, carrying on without the store",
+        withoutUrl(e),
+      );
     });
   }
 
@@ -616,7 +633,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       } catch (e) {
         // it is left open, and could not be connected again
         if (this._client.isOpen) this._client.destroy();
-        throw e;
+        throw withoutUrl(e);
       }
       fhLog.trace("connected to redis");
     }
@@ -627,7 +644,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     // Without a listener, losing the connection ends the process; with one the client reconnects. It is added once
     // connected, so that init() fails if Redis cannot be reached rather than waiting for it
     this._client.on("error", (e) => {
-      fhLog.error("RedisSessionStore: redis connection error", e);
+      fhLog.error("RedisSessionStore: redis connection error", withoutUrl(e));
       if (this._closed) this._abandon();
     });
     this._client.on("ready", () => {
@@ -654,7 +671,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     try {
       if (this._client.isOpen) this._client.destroy();
     } catch (e) {
-      fhLog.error("RedisSessionStore: could not disconnect", e);
+      fhLog.error("RedisSessionStore: could not disconnect", withoutUrl(e));
     }
   }
 
@@ -687,7 +704,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     this._queue = this._queue
       .then(() => this._disconnect())
       .catch((e) => {
-        fhLog.error("RedisSessionStore: could not disconnect cleanly", e);
+        fhLog.error("RedisSessionStore: could not disconnect cleanly", withoutUrl(e));
         this._destroy();
       })
       .finally(() => clearTimeout(limit));

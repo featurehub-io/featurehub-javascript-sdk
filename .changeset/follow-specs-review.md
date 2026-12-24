@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.18.0, feature store 1.9.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.19.0, feature store 1.9.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -39,10 +39,11 @@ Follows FeatureHub protocol 1.18.0, feature store 1.9.0, rollout strategies 2.1.
 - Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
 - The local storage store ignores a late update that is older than what it holds, and does not store a lone update as if it were every feature.
 - Features that arrive just as the context changes are stored for the context they were evaluated for. If a feature listener changed the context, they were also taken for the new context's, so `build()` did not wait.
-- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context.
+- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor does the error for a Redis URL that is not valid have its password.
 - A YAML store created once FeatureHub's features have arrived is ignored. It removed every feature that is not in its file.
 - `waitForReady` returns when the config is closed. It waited for its whole time.
-- With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once.
+- With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once, and `initialize` fails at once if its only request does.
+- In the web provider, a flag read in the same millisecond that a context change timed out no longer has the earlier context's value.
 - `build()` returns at once if its stream is closed. It waited for 10 seconds.
 - The Node SDK can be loaded with an invalid `FEATUREHUB_CONNECT_TYPE` or `FEATUREHUB_CONNECT_INTERVAL`, which a read-only config does not use. Creating any other config with one is an error.
 - An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.

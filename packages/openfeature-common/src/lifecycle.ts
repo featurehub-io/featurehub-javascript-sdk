@@ -20,6 +20,7 @@ import {
   isSameFeature,
   isStoreSource,
   Readyness,
+  ServerEvalFeatureContext,
   updatedFeatures,
 } from "featurehub-javascript-core-sdk";
 
@@ -340,7 +341,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     cfg: FeatureHubConfig,
     waitMs: number = this.waitForReadyMs,
   ): Promise<void> {
-    const readiness = await this.waitAskingAgain(cfg, waitMs);
+    const waitUntil = Date.now() + waitMs;
+    // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
+    const readiness = this.requestFailed
+      ? cfg.readiness
+      : await this.waitAskingAgain(cfg, waitMs, true);
     const stopped = this.stopped || cfg.connectionFailed === true || cfg.environmentStale === true;
 
     if (readiness === Readyness.Failed) {
@@ -354,7 +359,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       // the connection keeps trying: when the features arrive, READY takes OpenFeature out of ERROR
       this.started = true;
       throw new Error(
-        `FeatureHub did not become ready within ${this.waitForReadyMs}ms (readiness: ${readiness}).`,
+        cfg.pollsOnce && Date.now() < waitUntil
+          ? `FeatureHub's only request, with a polling interval of 0, failed (readiness: ${readiness}).`
+          : `FeatureHub did not become ready within ${this.waitForReadyMs}ms (readiness: ${readiness}).`,
       );
     }
     this.ready = true;
@@ -434,12 +441,18 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
    * Waits until the features are there. With passive polling only a read asks FeatureHub again, and none may come while
    * this waits (featurehub-protocol.yaml polling_transport.passive_polling.awaiting_features).
    */
-  private async waitAskingAgain(cfg: FeatureHubConfig, waitMs: number): Promise<Readyness> {
+  private async waitAskingAgain(
+    cfg: FeatureHubConfig,
+    waitMs: number,
+    endIfOnlyRequestFails = false,
+  ): Promise<Readyness> {
     // the connection decides whether an interval has passed, and FeatureHub can change how long that is
     const ask = () => {
       if (this.config === cfg && !this.stopped) this.refreshIfStale(cfg);
     };
-    if (cfg.edgeType !== EdgeType.REST_PASSIVE) return cfg.waitForReady(waitMs);
+    if (cfg.edgeType !== EdgeType.REST_PASSIVE || cfg.pollsOnce) {
+      return cfg.waitForReady(waitMs, endIfOnlyRequestFails);
+    }
     ask();
     const timer = setInterval(ask, ASK_AGAIN_MS);
     try {
@@ -480,6 +493,31 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (this.config && this.started && !this.stopped) {
       this.refreshIfStale(this.config);
     }
+  }
+
+  /** the only request there will be for the active context's features has failed (a polling interval of 0) */
+  protected requestFailed = false;
+
+  /** Changes the context, waiting until the deadline at most, and notes whether its only request failed */
+  protected async changeContextBy(
+    deadline: number,
+    cfg: FeatureHubConfig,
+    changed: Promise<unknown>,
+  ): Promise<void> {
+    this.requestFailed = false;
+    const asked = Date.now();
+    let answered = false;
+    await this.within(
+      deadline,
+      changed.then(() => (answered = true)),
+    );
+    // build() also ends if the answer takes too long, but then it may still come
+    this.requestFailed =
+      answered &&
+      this.config === cfg &&
+      cfg.pollsOnce === true &&
+      cfg.readiness !== Readyness.Ready &&
+      Date.now() - asked < ServerEvalFeatureContext.featuresTimeoutMs;
   }
 
   /** Waits for the work, or until the deadline, whichever is first; the readiness check that follows decides. */

@@ -132,7 +132,7 @@ export class FeatureHubWebProvider
     // active from the start, as features a store has are taken to be the first context's
     this.activeSignature = signature;
     const cfg = this.startConfig();
-    await this.within(deadline, this.changeContext(cfg, context));
+    await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
     // the application has given one it cannot use meanwhile, and OpenFeature would report the provider ready
     if (this.contextInvalid) throw this.refusal;
@@ -371,7 +371,7 @@ export class FeatureHubWebProvider
     if (this.stopped || signature !== this.activeSignature) {
       throw this.contextNotReady();
     }
-    if (Date.now() - this.contextChangedAt > this.waitForReadyMs) {
+    if (this.contextTimedOut || Date.now() - this.contextChangedAt > this.waitForReadyMs) {
       this.refreshIfStale(this.config!);
       throw this.contextNotReady();
     }

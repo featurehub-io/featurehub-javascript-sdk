@@ -812,6 +812,30 @@ describe("a resolution waiting for the features of the user's new plan", () => {
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
+  // featurehub-protocol.yaml polling_transport.interval.zero_polls_once: nothing asks again
+  it.each([
+    ["server", "passive", { cacheTimeToLiveMs: 0 }],
+    ["server", "active", { transport: "polling" as const, pollIntervalMs: 0 }],
+    ["client*key", "passive", { cacheTimeToLiveMs: 0 }],
+    ["client*key", "active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])(
+    "fails to initialise once the only request has failed, with an interval of 0 (%s, %s)",
+    async (key, _mode, options) => {
+      vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+      setTestPolling(true);
+      const provider = new FeatureHubProvider({
+        host: "http://localhost:8085",
+        apiKey: `default/env-ling/${key}`,
+        waitForReadyMs: 3000,
+        ...options,
+      });
+      const started = Date.now();
+      await expect(provider.initialize(free)).rejects.toThrow("only request");
+      expect(Date.now() - started).toBeLessThan(1000);
+      await provider.onClose();
+    },
+  );
+
   it("can wait without a time limit", async () => {
     const { provider, read } = await start({ cacheTimeToLiveMs: 600, waitForReadyMs: Infinity });
     const waiting = read(paid);

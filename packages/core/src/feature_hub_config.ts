@@ -246,8 +246,9 @@ export interface FeatureHubConfig {
    * has had its poll method called. Returns the final Readyness state.
    *
    * @param timeoutMs - maximum time to wait in milliseconds (default: 10000)
+   * @param endIfOnlyRequestFails - with a polling interval of 0, end the wait once the request `init` made has failed
    */
-  waitForReady(timeoutMs?: number): Promise<Readyness>;
+  waitForReady(timeoutMs?: number, endIfOnlyRequestFails?: boolean): Promise<Readyness>;
 
   // close any server connections
   close(): void;

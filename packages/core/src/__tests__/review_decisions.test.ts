@@ -131,6 +131,17 @@ describe("what is logged", () => {
     expect(lines.join("\n")).not.toMatch(secrets);
   });
 
+  it("does not have them when the answer is an error page that repeats the URL", () => {
+    let error: unknown;
+    try {
+      PollingBase.decodeEnvironments("/?apiKey=chago");
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).not.toMatch(secrets);
+  });
+
   it("does not have the user's context when a snapshot request fails", async () => {
     const lines = recorded();
     const config = featureSnapshotConfig({

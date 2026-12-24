@@ -473,6 +473,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._initialized;
   }
 
+  private _firstRequestFailed = false;
+
   init(): FeatureHubConfig {
     if (this._isClosed) return this;
     if (!this._initialized) {
@@ -482,19 +484,23 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       // ensure the edge service provider exists
       this.getOrCreateEdgeService(this.edgeServiceProvider())
         .poll()
-        .catch((e) => fhLog.error(`Failed to connect to FeatureHub Edge ${e}`));
+        .catch((e) => {
+          this._firstRequestFailed = true;
+          fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
+        });
     }
 
     return this;
   }
 
-  async waitForReady(timeoutMs = 10000): Promise<Readyness> {
+  async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
     this.init();
 
     const deadline = Date.now() + timeoutMs;
 
     while (this.readiness !== Readyness.Ready) {
       if (this._isClosed || Date.now() >= deadline) break;
+      if (endIfOnlyRequestFails && this._firstRequestFailed && this.pollsOnce) break;
       // nothing will make it ready: it failed before any features, or it holds the last features it will get
       if (this.readiness === Readyness.Failed) break;
       if (
