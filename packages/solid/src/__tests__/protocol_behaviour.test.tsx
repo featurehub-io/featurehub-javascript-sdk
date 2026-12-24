@@ -9,7 +9,7 @@ import {
   SSEResultState,
 } from "featurehub-javascript-client-sdk";
 import { createSignal } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FeatureHub, useFeature } from "..";
 
@@ -123,20 +123,19 @@ describe("FeatureHub with a real repository", () => {
 
   it("keeps rendering through a context change, then shows the new context's value", async () => {
     const { apiKey, config, edge, repo, broadcasts } = setup();
-    const [userKey, setUserKey] = createSignal("lingling");
 
     render(() => (
-      <FeatureHub url={url} apiKey={apiKey} userKey={userKey()}>
+      <FeatureHub url={url} apiKey={apiKey} userKey="lingling">
         <Flag />
       </FeatureHub>
     ));
     repo.notify(SSEResultState.Features, [pastry("omu&co", 1)], "test");
     await waitFor(() => expect(flag()).toBe("omu&co"));
 
-    setUserKey("orm");
+    void config.newContext().attributeValue("plan", "paid").build();
 
     // the old context's features are still held and shown while the new ones are fetched
-    await waitFor(() => expect(edge.headers.at(-1)).toBe("userkey=orm"));
+    await waitFor(() => expect(edge.headers.at(-1)).toBe("plan=paid,userkey=lingling"));
     expect(config.readiness).toBe(Readyness.Stale);
     expect(flag()).toBe("omu&co");
 
@@ -252,5 +251,106 @@ describe("FeatureHub with a real repository", () => {
 
     expect(edge.closed).toBe(true);
     expect(config.isClosed).toBe(true);
+  });
+});
+
+// a server-evaluated key is for one user (featurehub-protocol.yaml single_context.one_user)
+describe("FeatureHub when the user changes", () => {
+  let requests: Array<{ user: string; answer: () => void }>;
+
+  beforeEach(() => {
+    requests = [];
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: { headers: Record<string, string> }) =>
+        new Promise<Response>((resolve) => {
+          const user = init.headers["x-featurehub"] ?? "";
+          const features = [pastry(`for ${user}`, 1)];
+          requests.push({
+            user,
+            answer: () => resolve(new Response(JSON.stringify([{ id: "e", features }]))),
+          });
+        }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fhStatic.setConfig(undefined);
+    fhStatic.setContext(undefined);
+  });
+
+  const answerAll = () => requests.splice(0).forEach((r) => r.answer());
+
+  it.each(["userKey", "username"])("makes a new config for another %s, and waits", async (prop) => {
+    const apiKey = `default/env-ling/tofu-${++keyCount}`;
+    const [user, setUser] = createSignal<string | undefined>();
+    render(() => (
+      <FeatureHub
+        url={url}
+        apiKey={apiKey}
+        userKey={prop === "userKey" ? user() : undefined}
+        username={prop === "username" ? user() : undefined}
+      >
+        <Flag />
+      </FeatureHub>
+    ));
+    const anonymous = EdgeFeatureHubConfig.config(url, apiKey);
+
+    await waitFor(() => expect(requests.map((r) => r.user)).toContain(""));
+    answerAll();
+    await waitFor(() => expect(flag()).toBe("for "));
+
+    setUser("ling");
+    expect(anonymous.isClosed).toBe(true);
+    // never the values from before the sign-in
+    expect(screen.queryByTestId("flag")).not.toBeInTheDocument();
+    await waitFor(() => expect(requests.map((r) => r.user)).toContain("userkey=ling"));
+    answerAll();
+    await waitFor(() => expect(flag()).toBe("for userkey=ling"));
+    expect(EdgeFeatureHubConfig.config(url, apiKey)).not.toBe(anonymous);
+  });
+
+  it("shows no value of the last user's while not waiting for ready", async () => {
+    const apiKey = `default/env-ling/tofu-${++keyCount}`;
+    const [user, setUser] = createSignal("ling");
+    render(() => (
+      <FeatureHub url={url} apiKey={apiKey} userKey={user()} waitForReady={false}>
+        <Flag />
+      </FeatureHub>
+    ));
+    await waitFor(() => expect(requests).not.toEqual([]));
+    answerAll();
+    await waitFor(() => expect(flag()).toBe("for userkey=ling"));
+    setUser("orm");
+    expect(flag()).toBe("(none)");
+    await waitFor(() => expect(requests.map((r) => r.user)).toContain("userkey=orm"));
+    answerAll();
+    await waitFor(() => expect(flag()).toBe("for userkey=orm"));
+  });
+
+  it("keeps its config with a client-evaluated key", () => {
+    const apiKey = `default/env-ling/tofu*${++keyCount}`;
+    const [user, setUser] = createSignal("ling");
+    render(() => (
+      <FeatureHub url={url} apiKey={apiKey} userKey={user()}>
+        <Flag />
+      </FeatureHub>
+    ));
+    const config = EdgeFeatureHubConfig.config(url, apiKey);
+    setUser("orm");
+    expect(EdgeFeatureHubConfig.config(url, apiKey)).toBe(config);
+    expect(config.isClosed).toBe(false);
+  });
+
+  it("leaves the user of a shared config alone when it is given none", async () => {
+    const { apiKey, config, edge } = setup();
+    fhStatic.set(config, config.newContext().userKey("ling"));
+    render(() => (
+      <FeatureHub url={url} apiKey={apiKey} waitForReady={false}>
+        <Flag />
+      </FeatureHub>
+    ));
+    await waitFor(() => expect(edge.headers).toEqual(["userkey=ling"]));
   });
 });

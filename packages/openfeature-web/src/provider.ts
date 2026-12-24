@@ -6,7 +6,7 @@ import type {
   ProviderMetadata,
   ResolutionDetails,
 } from "@openfeature/web-sdk";
-import { OpenFeatureEventEmitter } from "@openfeature/web-sdk";
+import { ErrorCode, OpenFeatureEventEmitter, ProviderFatalError } from "@openfeature/web-sdk";
 import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-client-sdk";
 import { EdgeFeatureHubConfig } from "featurehub-javascript-client-sdk";
 import {
@@ -16,6 +16,8 @@ import {
   ContextNotReadyError,
   contextSignature,
   FeatureHubProviderCore,
+  InvalidContextError,
+  invalidContextResolution,
   type ProviderEventSink,
   toContextRecord,
   type Transport,
@@ -32,6 +34,8 @@ export interface FeatureHubWebProviderOptions
    *   evaluates the features for the application's one context, and the rollout
    *   strategies never reach the browser. Changing the context fetches the
    *   features again: await `OpenFeature.setContext` before resolving for it.
+   *   It is for one user: another `targetingKey` (signing in or out included)
+   *   is `INVALID_CONTEXT`, and needs a new provider.
    * - **client-evaluated keys** (contain a `*`): every rollout strategy is
    *   delivered to the browser, and evaluated there.
    *
@@ -76,6 +80,18 @@ export class FeatureHubWebProvider
   private context?: ClientContext;
   private currentSignature?: string;
 
+  /** initialisation was given a context it cannot use, so the first valid one starts the provider */
+  private startsWithNextContext = false;
+  /** why the application's context cannot be used, while contextInvalid */
+  private refusal: unknown;
+  /** how many context changes have not ended */
+  private changesInProgress = 0;
+  /**
+   * Changes that would have ended while the application's context is invalid. Told of their end, OpenFeature would
+   * report the provider ready, so they end with the next valid context's.
+   */
+  private changesHeld: Array<() => void> = [];
+
   constructor(options: FeatureHubWebProviderOptions) {
     super("FeatureHubWebProvider", options);
   }
@@ -95,15 +111,22 @@ export class FeatureHubWebProvider
   }
 
   async initialize(context?: EvaluationContext): Promise<void> {
-    // a context FeatureHub cannot represent fails before anything connects
-    const signature = contextSignature(context);
-
     if (this.clientEval) {
       const cfg = this.startConfig();
-      this.applyContext(context);
+      this.useContext(context);
       await this.awaitReady(cfg);
       return;
     }
+
+    let signature: string;
+    try {
+      signature = this.usableSignature(context);
+    } catch (e) {
+      // before anything connects
+      this.startsWithNextContext = true;
+      throw e;
+    }
+    this.startsWithNextContext = false;
 
     const deadline = Date.now() + this.waitForReadyMs;
     // active from the start, as features a store has are taken to be the first context's
@@ -111,6 +134,14 @@ export class FeatureHubWebProvider
     const cfg = this.startConfig();
     await this.within(deadline, this.changeContext(cfg, context));
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
+    // the application has given one it cannot use meanwhile, and OpenFeature would report the provider ready
+    if (this.contextInvalid) throw this.refusal;
+  }
+
+  override async onClose(): Promise<void> {
+    this.startsWithNextContext = false;
+    this.releaseHeldChanges();
+    await super.onClose();
   }
 
   /**
@@ -123,26 +154,75 @@ export class FeatureHubWebProvider
     newContext: EvaluationContext,
   ): Promise<void> | void {
     const cfg = this.config;
-    if (!cfg) {
+    if (!cfg && !this.startsWithNextContext) {
       return;
     }
     if (this.clientEval) {
-      this.applyContext(newContext);
+      this.useContext(newContext);
       this.repeatStale();
       return;
     }
 
-    const signature = contextSignature(newContext);
+    let signature: string;
+    try {
+      signature = this.usableSignature(newContext);
+    } catch (e) {
+      return this.refuseContext(e);
+    }
+    if (!cfg) {
+      return this.startWith(newContext);
+    }
+
+    this.contextInvalid = false;
     if (this.stopped) {
       // nothing can be fetched: the last features serve only the context they belong to
       this.activeSignature = signature;
-      this.repeatStale();
-      return;
+    } else if (signature !== this.activeSignature || signature !== this.heldSignature) {
+      return this.reconcile(cfg, newContext, signature);
     }
-    if (signature === this.activeSignature && signature === this.heldSignature) {
-      return;
+
+    if (this.changesHeld.length > 0) {
+      return this.endChange();
     }
-    return this.reconcile(cfg, newContext, signature);
+    this.repeatStale();
+  }
+
+  /**
+   * featurehub-protocol.yaml providers.context_change.invalid_context: an error until a valid context is given. It is
+   * a rejection, not thrown at once, as OpenFeature miscounts the changes in progress after one that throws.
+   */
+  private async refuseContext(error: unknown): Promise<void> {
+    this.contextInvalid = true;
+    this.refusal = error;
+    await Promise.resolve();
+    if (this.changesInProgress > 0) {
+      // OpenFeature only emits its own once no other change is in progress
+      this.eventSink.emit("PROVIDER_ERROR", {
+        message: error instanceof Error ? error.message : String(error),
+        errorCode: ErrorCode.INVALID_CONTEXT,
+      });
+    }
+    throw error;
+  }
+
+  /** initialises, with the first context that it can */
+  private async startWith(context: EvaluationContext): Promise<void> {
+    try {
+      await this.initialize(context);
+    } catch (e) {
+      if (e instanceof ProviderFatalError) {
+        // OpenFeature takes a failed context change for an ordinary error, whatever it was
+        setTimeout(
+          () =>
+            this.eventSink.emit("PROVIDER_ERROR", {
+              message: e.message,
+              errorCode: ErrorCode.PROVIDER_FATAL,
+            }),
+          0,
+        );
+      }
+      throw e;
+    }
   }
 
   private async reconcile(
@@ -150,18 +230,47 @@ export class FeatureHubWebProvider
     context: EvaluationContext,
     signature: string,
   ): Promise<void> {
-    const deadline = Date.now() + this.waitForReadyMs;
-    if (signature !== this.activeSignature) {
-      await this.within(deadline, this.changeContext(cfg, context));
-    }
+    this.changesInProgress++;
     try {
-      await this.awaitActiveContext(cfg, deadline);
-    } catch (e) {
-      // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later
-      if (!(e instanceof ContextNotReadyError)) throw e;
-      if (this.activeSignature === signature && !this.stopped) this.contextTimedOut = true;
+      // asked again for the context still awaited: only what is left of the first wait. After that it is a new try
+      const again =
+        signature === this.activeSignature &&
+        Date.now() < this.contextChangedAt + this.waitForReadyMs;
+      const deadline = (again ? this.contextChangedAt : Date.now()) + this.waitForReadyMs;
+
+      if (!again) {
+        await this.within(deadline, this.changeContext(cfg, context));
+      }
+      try {
+        await this.awaitActiveContext(cfg, deadline);
+      } catch (e) {
+        // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later
+        if (!(e instanceof ContextNotReadyError)) throw e;
+        if (this.activeSignature === signature && !this.stopped) this.contextTimedOut = true;
+      }
+
+      if (this.contextInvalid && this.config === cfg) {
+        await new Promise<void>((resolve) => this.changesHeld.push(resolve));
+      } else {
+        await this.endChange();
+      }
+    } finally {
+      this.changesInProgress--;
+    }
+  }
+
+  private async endChange(): Promise<void> {
+    if (this.releaseHeldChanges()) {
+      // OpenFeature reports the change once every one has ended, so this one has to be the last
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     this.repeatStale(); // it may have stopped meanwhile
+  }
+
+  private releaseHeldChanges(): boolean {
+    const held = this.changesHeld.splice(0);
+    held.forEach((end) => end());
+    return held.length > 0;
   }
 
   resolveBooleanEvaluation(
@@ -225,6 +334,15 @@ export class FeatureHubWebProvider
     defaultValue: unknown,
     logger: Logger,
   ): ResolutionDetails<unknown> {
+    if (this.contextInvalid || this.startsWithNextContext) {
+      try {
+        this.usableSignature(context);
+      } catch (e) {
+        if (e instanceof InvalidContextError) return invalidContextResolution(defaultValue, e);
+        throw e;
+      }
+    }
+
     if (this.clientEval) {
       return this.resolveSync(flagKey, kind, defaultValue, logger, () =>
         captureFeature(this.contextFor(context).feature(flagKey)),
@@ -232,7 +350,7 @@ export class FeatureHubWebProvider
     }
 
     const resolution = this.resolveSync(flagKey, kind, defaultValue, logger, () => {
-      this.checkHeld(contextSignature(context));
+      this.checkHeld(this.usableSignature(context));
       return captureFeature(this.sharedContext!.feature(flagKey));
     });
     return !this.stopped && this.heldSignature !== this.activeSignature
@@ -271,6 +389,15 @@ export class FeatureHubWebProvider
       this.applyContext(context);
     }
     return this.context!;
+  }
+
+  /** a context it cannot use is only an error to those who resolve with it, as there is nothing to fetch */
+  private useContext(context: EvaluationContext | undefined): void {
+    try {
+      this.applyContext(context);
+    } catch (e) {
+      if (!(e instanceof InvalidContextError)) throw e;
+    }
   }
 
   private applyContext(context: EvaluationContext | undefined): void {

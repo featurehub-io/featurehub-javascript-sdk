@@ -465,7 +465,8 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
   attributes in a context evaluation and sends them off to the server for evaluation to get the new state of the features. If you
   want an accurate subsequent representation of the features, you should `await` this request. It waits until the features have
   arrived, whether polling or streaming, for at most 10 seconds (`ServerEvalFeatureContext.featuresTimeoutMs`). The features
-  are still used if they arrive later. If you change the context and call `.build()` again before the first has finished,
+  are still used if they arrive later. It also returns without them if the connection is closed or refused, so if it matters,
+  check that `fhConfig.readyness` is `Ready`. If you change the context and call `.build()` again before the first has finished,
   both wait for the newest change's features.
 - For client side evaluation, simply changing and using them in evaluations is all that is required. You can however use `.build()`,
   it is simply a no-op. You also do not have to use `await` if you do not `.build()` if you are using a client side key because
@@ -475,8 +476,11 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 > the person using a browser or a mobile app. Never, ever use a server evaluated key with more than one user: a server that
 > handles requests for many users needs a client evaluated key, with a context for each request.
 >
-> If you do use one with multiple users, _which you should never, ever do_, the SDK returns the previous user's values until the
-> new user's arrive (its readiness is `Stale` meanwhile), and keeps returning them if the request for the new ones fails.
+> The SDK enforces this. The first `build()` says who the user is, and having no user key is being anonymous. After that,
+> `build()` with another user key is rejected with `UserChangedError`: nothing is requested, and the context goes back to
+> what it was. Signing in and signing out are a change of user too. For another user, close the config and create a new one.
+> A config with no Edge URL and no API key, such as one that reads features from a YAML file, evaluates them locally and takes
+> any number of users.
 >
 > When your one user's attributes change, their own previous values are returned in the same way until the new ones arrive.
 > With an OpenFeature provider, change the context through OpenFeature only, never on the provider's config yourself.
@@ -1024,7 +1028,8 @@ for that context. Its options:
 - `intervalMs`: how often to poll, and how long a response stays fresh. `0` fetches once; otherwise at least 5
   seconds.
 - `passive: true`: fetch only when a feature is evaluated and the last response is older than the interval.
-- `headers`: extra headers for every request, as an object or a function returning one.
+- `headers`: extra headers for every request, as an object or a function returning one. An `If-None-Match` among them is
+  not sent: the client sends its own.
 - `requestTimeoutMs`: abandon a request that takes longer than this. It is retried later.
 - `fetch`: the `fetch` to use, for example one configured with a proxy.
 
@@ -1096,6 +1101,35 @@ on how to suppress the warning.
 We have deprecated [FeatureHub Eventsource Javascript SDK](https://www.npmjs.com/package/featurehub-eventsource-sdk) which covers both client (browser) and server (node) applications in favor of splitting it into two separate NPM modules to enable support for additional browser frameworks like Angular and Vue. To transition to one of the new NPM modules, follow installation instructions below and change the imports in your code. The FeatureHub SDK API hasn't changed so you don't have to reimplement your SDK code.
 
 ## Advanced Usage
+
+### Supplying your own edge service
+
+An edge service is what fetches features and gives them to the repository. To get them some other way (a WebSocket,
+say), give the config your own with `fhConfig.edgeServiceProvider`.
+
+With a server-evaluated API key, FeatureHub evaluates the features for one context, and an answer can arrive after the
+context has changed. Take a receiver for each request or connection **as you start it**, and notify through that. Once
+the context changes, it ignores everything:
+
+```typescript
+class MyEdgeService implements EdgeService {
+  constructor(private readonly repository: InternalFeatureRepository) {}
+
+  async contextChange(header: string) {
+    const receiver = this.repository.receiverForContext!(header);
+    const features = await fetchFeaturesFor(header);
+    receiver.notify(SSEResultState.Features, features, "my-service");
+  }
+
+  // ... the rest of EdgeService
+}
+
+fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
+```
+
+Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
+context. With a server-evaluated key it takes a late answer to be for the current context, which could bring back your user's
+values from before the change.
 
 ### Overriding Client creation
 

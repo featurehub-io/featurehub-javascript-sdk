@@ -61,6 +61,20 @@ export class ConfigurationClosedError extends Error {
   }
 }
 
+/**
+ * build() was called for another user on a config with a server-evaluated key, which is for one user only
+ * (featurehub-protocol.yaml providers.context_change.single_context.one_user). The context is as it was before.
+ */
+export class UserChangedError extends Error {
+  constructor() {
+    super(
+      "A server-evaluated API key is for one user, and this config already has its user: to sign in, sign out or " +
+        "change to another user, close this config and create a new one.",
+    );
+    this.name = "UserChangedError";
+  }
+}
+
 /** a configuration the FeatureHub protocol does not allow, such as a poll interval under 5 seconds */
 export class InvalidConfigurationError extends Error {
   constructor(message: string) {

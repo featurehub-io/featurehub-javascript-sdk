@@ -11,6 +11,7 @@ import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
+import { encodeQueryComponent } from "./request_url";
 
 export declare class EventSource {
   static readonly CLOSED: number;
@@ -94,6 +95,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private readonly _repository: InternalFeatureRepository;
   private _header: string | undefined;
   private _contextSha = "0";
+  // counts the changes of context, and closing, so that a SHA which arrives too late is recognised
+  private _contextChanges = 0;
+  // the context has changed, but its SHA is not known yet: connecting now would send the previous context
+  private _contextChanging = false;
+  // the change of context in progress, and what it is to
+  private _change: { header: string; connected: Promise<void> } | undefined;
   // FeatureHub has said this environment will never change again (edge.stale): we never reconnect
   private _environmentStale = false;
   private _stopped: boolean = false;
@@ -105,7 +112,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
   // the id of the last event received, sent as Last-Event-ID when we reconnect (for this context only)
   private _lastEventId: string | undefined;
-  // an event's features could not be read, so no id is kept until a full set makes up for them
+  // an event's features could not be read, or the context has changed: no id is kept until a full set arrives
   private _needsFullSet = false;
   private _byeReceived = false;
   // an event before the short-connection threshold earns a reset of the failures, made once it passes
@@ -152,7 +159,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
         ? url +
           (url.includes("?") ? "&" : "?") +
           "xfeaturehub=" +
-          encodeURIComponent(dict.headers["x-featurehub"] as string)
+          encodeQueryComponent(dict.headers["x-featurehub"] as string)
         : url;
     return new EventSource(realUrl, dict);
   };
@@ -175,6 +182,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
     if (this._environmentStale || this._failed || this._config.isClosed === true) {
       return;
     }
+    if (this._contextChanging) return; // contextChange connects
 
     // the application's headers first, so the SDK's own protocol headers win
     const headers: Record<string, string> = configExtraHeaders(this._config);
@@ -203,7 +211,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
     fhLog.trace("listening at ", url);
 
     this.connectionStarted();
-    this.eventSource = FeatureHubEventSourceClient.eventSourceProvider(url, options);
+    const eventSource = FeatureHubEventSourceClient.eventSourceProvider(url, options);
+    this.eventSource = eventSource;
 
     for (const name of [
       SSEResultState.Features,
@@ -215,7 +224,9 @@ export class FeatureHubEventSourceClient implements EdgeService {
       SSEResultState.Config,
     ]) {
       const fName = name.toString();
-      this.eventSource.addEventListener(fName, (e) => {
+      eventSource.addEventListener(fName, (e) => {
+        // closed, and it may have been for an earlier context: nothing it still brings counts
+        if (this.eventSource !== eventSource) return;
         try {
           // as the SSE standard's last event ID: an event with no id (Edge's bye) leaves it as it was
           const id = (e as MessageEvent).lastEventId;
@@ -268,7 +279,9 @@ export class FeatureHubEventSourceClient implements EdgeService {
       });
     }
 
-    this.eventSource.onerror = (e: Event) => this.connectionError(e);
+    eventSource.onerror = (e: Event) => {
+      if (this.eventSource === eventSource) this.connectionError(e);
+    };
   }
 
   private received(id: unknown) {
@@ -284,9 +297,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
   private readFeatures(name: string, text: string): unknown {
     try {
       const data: unknown = JSON.parse(text);
-      const isList = Array.isArray(data);
+      const isObject = (value: unknown) =>
+        typeof value === "object" && value !== null && !Array.isArray(value);
       if (
-        name === SSEResultState.Features ? !isList : isList || !data || typeof data !== "object"
+        name === SSEResultState.Features
+          ? !Array.isArray(data) || !data.every(isObject)
+          : !isObject(data)
       ) {
         throw new Error(`the data of a ${name} event is not what it should be`);
       }
@@ -470,6 +486,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
   }
 
   close() {
+    this._contextChanges++;
+    this._change = undefined;
     this.disconnect();
     // nothing more will come for whoever is waiting
     this._awaiting?.done();
@@ -490,16 +508,40 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
   async contextChange(header: string): Promise<void> {
     // ignore if not client evaluated
-    if (!this.clientEvaluated()) {
-      this._header = header;
-      this._contextSha = await contextSha(header, FeatureHubEventSourceClient.contextHash);
-      // the last event id belongs to the old context: sending it would get us nothing for the new one
-      this._lastEventId = undefined;
-      this._needsFullSet = false;
+    if (this.clientEvaluated()) return;
 
-      this.disconnect();
-      this.init();
+    if (this._change?.header === header) return this._change.connected;
+    // asked again for the context there is: its stream is open, or is to be opened again
+    const live = this.eventSource !== undefined || this._reconnectTimer !== undefined;
+    if (!this._contextChanging && live && header === this._header) return;
+
+    const change = { header, connected: this.connectFor(header, ++this._contextChanges) };
+    this._change = change;
+    try {
+      await change.connected;
+    } finally {
+      if (this._change === change) this._change = undefined;
     }
+  }
+
+  private async connectFor(header: string, change: number): Promise<void> {
+    // from here on, nothing for the previous context counts, and nothing connects for it again
+    this._contextChanging = true;
+    this.disconnect();
+
+    const sha = await contextSha(header, FeatureHubEventSourceClient.contextHash);
+    // it has changed again, which connects, or been closed
+    if (change !== this._contextChanges) return;
+
+    this._header = header;
+    this._contextSha = sha;
+    // the last event id belongs to the old context: sending it would get us nothing for the new one
+    this._lastEventId = undefined;
+    // nor is the id of an update before the new one's full set of any use, as the update is not applied
+    this._needsFullSet = true;
+    this._contextChanging = false;
+
+    this.init();
   }
 
   /**
@@ -507,7 +549,12 @@ export class FeatureHubEventSourceClient implements EdgeService {
    * opened it, or until the stream is closed or fails for good. The caller limits how long it waits.
    */
   awaitFeatures(): Promise<void> {
+    const connected =
+      this.eventSource !== undefined ||
+      this._reconnectTimer !== undefined ||
+      this._change !== undefined;
     if (
+      !connected || // closed, so nothing will come
       this._repository.readyness === Readyness.Ready ||
       this._environmentStale ||
       this._failed ||

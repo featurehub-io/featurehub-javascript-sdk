@@ -57,7 +57,6 @@
     "@fluffy-spoon/substitute": "^1.208.0",
     "@types/netmask": "^2.0.5",
     "@types/node": "catalog:node",
-    "@types/semver-compare": "^1.0.3",
     "@vitest/coverage-istanbul": "catalog:vitest",
     "featurehub-tsconfig": "workspace:*",
     "@types/jsdom": "^27.0.0",
@@ -72,7 +71,6 @@
   "dependencies": {
     "murmurhash": "^2.0.1",
     "netmask": "^2.0.2",
-    "semver-compare": "^1.0.0",
     "featurehub-javascript-core-sdk": "workspace:^"
   },
   "engines": {

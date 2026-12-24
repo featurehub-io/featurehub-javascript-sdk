@@ -68,6 +68,10 @@ export class PollingBase implements PollingService {
   protected _etag: string | undefined | null;
   // increases on every context change, so a response to a request made for an earlier context is recognised
   protected _contextGeneration = 0;
+  // the last context asked for, whose SHA may not be known yet
+  private _requestedHeader: string | undefined;
+  // while a new context's SHA is worked out; it fails if the SHA cannot be, until the context is asked for again
+  private _contextChange: Promise<void> | undefined;
   protected _busy = false;
   protected _awaitingFirstPollResult = true;
   protected _outstandingPromises: Array<PromiseLikeData> = [];
@@ -104,15 +108,39 @@ export class PollingBase implements PollingService {
   }
 
   async attributeHeader(header: string): Promise<void> {
-    if (header !== this._header) {
+    if (header !== this._requestedHeader) {
+      this._requestedHeader = header;
       // an ETag belongs to the context it was fetched for: a 304 for the old context's ETag would leave
       // the repository holding the old context's features
       this._etag = undefined;
-      this._contextGeneration++;
+      this._contextChange = this.changeContext(header, ++this._contextGeneration);
+      // whoever is waiting is told, here or in poll()
+      this._contextChange.catch(() => {});
     }
 
-    this._header = header;
-    this._shaHeader = await contextSha(header, this._hexHash);
+    return this._contextChange;
+  }
+
+  private async changeContext(header: string, generation: number): Promise<void> {
+    try {
+      const sha = await contextSha(header, this._hexHash);
+      if (generation !== this._contextGeneration) return; // it has changed again
+
+      // together, as a CDN would keep the features of one under the address of the other
+      this._header = header;
+      this._shaHeader = sha;
+      this._contextChange = undefined;
+    } catch (e) {
+      if (generation === this._contextGeneration) this._requestedHeader = undefined;
+      throw e;
+    }
+  }
+
+  /** waits until the header and its SHA are those of the context there is now */
+  private async contextSettled(): Promise<void> {
+    while (this._contextChange !== undefined) {
+      await this._contextChange;
+    }
   }
 
   public stop(): void {
@@ -161,6 +189,19 @@ export class PollingBase implements PollingService {
 
     this._busy = true;
 
+    if (this._contextChange !== undefined) {
+      try {
+        await this.contextSettled();
+      } catch (e) {
+        this.rejectOutstanding(e);
+        throw e;
+      }
+      if (this._stopped) {
+        this.resolveOutstanding();
+        return;
+      }
+    }
+
     const requestGeneration = this._contextGeneration;
     // the application's headers first, so the SDK's own protocol headers win
     const headers: Record<string, string> = { ...(this._options.extraHeaders?.() ?? {}) };
@@ -207,6 +248,11 @@ export class PollingBase implements PollingService {
 
       clearTimeout(timeoutId);
 
+      if (requestGeneration !== this._contextGeneration) {
+        this.superseded(requestGeneration);
+        return;
+      }
+
       if (await this.postload(response)) {
         this.resolveOutstanding(requestGeneration);
         return;
@@ -225,17 +271,23 @@ export class PollingBase implements PollingService {
 
       const environments = PollingBase.decodeEnvironments(await response.text());
 
-      // the context changed while this request was in flight: its features (and ETag) are for the old
-      // context, and the callers waiting on it are answered by a request for the new one
-      if (requestGeneration === this._contextGeneration) {
-        this.applyPollInterval(environments);
+      if (requestGeneration !== this._contextGeneration) {
+        this.superseded(requestGeneration);
+        return;
+      }
 
-        // only keep the ETag of a body we decoded (otherwise the server could answer 304 for good)
-        this._etag = response.headers.get("etag");
+      this.applyPollInterval(environments);
 
-        if (!(await this.postdecode(environments))) {
-          this._callback(environments);
-        }
+      // only keep the ETag of a body we decoded (otherwise the server could answer 304 for good)
+      this._etag = response.headers.get("etag");
+
+      const abandon = await this.postdecode(environments);
+      if (requestGeneration !== this._contextGeneration) {
+        this.superseded(requestGeneration);
+        return;
+      }
+      if (!abandon) {
+        this._callback(environments);
       }
 
       if (response.status === 236) {
@@ -247,6 +299,10 @@ export class PollingBase implements PollingService {
       }
       this.resolveOutstanding(requestGeneration);
     } catch (e) {
+      if (requestGeneration !== this._contextGeneration) {
+        this.superseded(requestGeneration);
+        return;
+      }
       this.rejectOutstanding(e, requestGeneration);
       throw e;
     } finally {
@@ -255,6 +311,16 @@ export class PollingBase implements PollingService {
 
       this._awaitingFirstPollResult = false;
     }
+  }
+
+  /**
+   * The context changed while a request was in flight. Whatever it was answered with (features, a rejection, a 236)
+   * was for the previous one, so none of it is used: a request for the new one finds out for itself
+   * (featurehub-protocol.yaml providers.context_change.requests.superseded).
+   */
+  private superseded(requestGeneration: number): void {
+    fhLog.trace("ignoring the response to a request for an earlier context");
+    this.resolveOutstanding(requestGeneration);
   }
 
   /**
@@ -414,6 +480,10 @@ export class FeatureHubPollingClient implements EdgeService {
   private _xHeader: string | undefined;
   // the features of the context in _xHeader have arrived
   private _contextHeld = false;
+  // counts the changes of context
+  private _contextChanges = 0;
+  // how many there had been when it was closed
+  private _closedAtChange: number | undefined;
   // the request for them
   private _contextRequest: Promise<void> | undefined;
   private _currentTimer: ReturnType<typeof setTimeout> | undefined;
@@ -461,8 +531,14 @@ export class FeatureHubPollingClient implements EdgeService {
         this._options,
         this._url,
         this._frequency,
-        (e, source) => this.response(e, source),
+        // one that was closed with a request in flight: it is still used, until the context changes
+        (e, source) => {
+          if (this._pollingService === service || this._closedAtChange === this._contextChanges) {
+            this.response(e, source);
+          }
+        },
       );
+      const service = this._pollingService;
 
       fhLog.trace(`featurehub: initialized polling client to ${this._url}`);
     }
@@ -473,6 +549,7 @@ export class FeatureHubPollingClient implements EdgeService {
 
     if (this._xHeader !== header) {
       this._xHeader = header;
+      this._contextChanges++;
       this._contextHeld = false;
       this._contextRequest = undefined;
     }
@@ -492,6 +569,7 @@ export class FeatureHubPollingClient implements EdgeService {
   }
 
   private async fetchContext(header: string): Promise<void> {
+    const change = this._contextChanges;
     if (this._closed) {
       return this.fetchOnceWhileClosed(header);
     }
@@ -506,7 +584,7 @@ export class FeatureHubPollingClient implements EdgeService {
       this._pollFunc(resolve, reject);
     });
 
-    if (!this._closed && this._xHeader === header) this._contextHeld = true;
+    if (!this._closed && change === this._contextChanges) this._contextHeld = true;
   }
 
   /**
@@ -524,21 +602,27 @@ export class FeatureHubPollingClient implements EdgeService {
       return;
     }
 
+    // another change makes a request of its own, and nothing this one brings counts
+    const change = this._contextChanges;
+    const superseded = () => change !== this._contextChanges;
     const service = FeatureHubPollingClient.pollingClientProvider(
       this._options,
       this._url,
       0,
-      (e, source) => this.response(e, source),
+      (e, source) => {
+        if (!superseded()) this.response(e, source);
+      },
     );
 
     try {
       await service.attributeHeader(header);
       await service.poll();
 
-      if (service.environmentStale === true) {
+      if (service.environmentStale === true && !superseded()) {
         this._repository.markEnvironmentStale();
       }
     } catch (failure) {
+      if (superseded()) return;
       const status = pollingFailureStatus(failure);
       if (status !== undefined && status >= 400 && status < 500) {
         fhLog.error(`FeatureHub rejected the request (${status}).`);
@@ -573,6 +657,7 @@ export class FeatureHubPollingClient implements EdgeService {
   private stop() {
     fhLog.trace("polling stopping");
     this._closed = true;
+    this._closedAtChange = this._contextChanges;
     this._cancelTimer();
 
     // stop the polling service and clear it
@@ -670,6 +755,8 @@ export class FeatureHubPollingClient implements EdgeService {
     // we will only call readyNextPoll if this was the FIRST poll being requested, the polling service
     // can stack up callers and call them all back and we don't want readyNextPoll being triggered multiple times
     const pollingBusy = this._pollingService?.busy || false;
+    const service = this._pollingService;
+    const change = this._contextChanges;
 
     this._pollingService!.poll()
       .then(() => {
@@ -690,6 +777,11 @@ export class FeatureHubPollingClient implements EdgeService {
       .catch((failure) => {
         fhLog.trace("poll failed", failure);
         const status = pollingFailureStatus(failure);
+        if (service !== this._pollingService && change !== this._contextChanges) {
+          // closed with the request in flight, and the context has changed since
+          resolve();
+          return;
+        }
         // every 4xx (429 included) means the key or environment is rejected: it will never succeed
         if (status !== undefined && status >= 400 && status < 500) {
           fhLog.error(`FeatureHub rejected the request (${status}), stopping polling.`);

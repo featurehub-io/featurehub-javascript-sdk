@@ -21,7 +21,7 @@ class TestPolling extends PollingBase {
 }
 
 interface Request {
-  user: string;
+  plan: string;
   answer: () => void;
   fail: (status: number) => void;
 }
@@ -40,16 +40,16 @@ describe("build() with polling and a server-evaluated key", () => {
       "fetch",
       (_url: string, init: { headers: Record<string, string> }) =>
         new Promise<Response>((resolve) => {
-          const user = (init.headers["x-featurehub"] ?? "").replace("userkey=", "");
+          const plan = (init.headers["x-featurehub"] ?? "").replace("plan=", "");
           const pastry = {
             id: "pastry-id",
             key: "kwong_pastry",
             version: 1,
             type: FeatureValueType.String,
-            value: `for ${user}`,
+            value: `for ${plan}`,
           };
           requests.push({
-            user,
+            plan,
             answer: () => resolve(new Response(JSON.stringify([{ id: "e", features: [pastry] }]))),
             fail: (status) => resolve(new Response("", { status })),
           });
@@ -75,7 +75,7 @@ describe("build() with polling and a server-evaluated key", () => {
   const settle = () => vi.advanceTimersByTimeAsync(5);
 
   it("stops waiting at its limit while FeatureHub returns errors, and uses the features when they come", async () => {
-    const context = config.newContext().userKey("ling");
+    const context = config.newContext().attributeValue("plan", "free");
     const build = watch(context.build());
     await settle();
     requests[0]!.fail(503);
@@ -89,45 +89,45 @@ describe("build() with polling and a server-evaluated key", () => {
     await vi.advanceTimersByTimeAsync(60000);
     requests[1]!.answer();
     await settle();
-    expect(context.getString("kwong_pastry")).toBe("for ling");
+    expect(context.getString("kwong_pastry")).toBe("for free");
   });
 
   it("waits for the newest context's features when it is overtaken by another change", async () => {
-    const context = config.newContext().userKey("ling");
+    const context = config.newContext().attributeValue("plan", "free");
     const first = watch(context.build());
     await settle();
-    const second = watch(context.userKey("orm").build());
+    const second = watch(context.attributeValue("plan", "paid").build());
     await settle();
 
     requests[0]!.answer();
     await settle();
-    expect(requests.map((r) => r.user)).toEqual(["ling", "orm"]);
+    expect(requests.map((r) => r.plan)).toEqual(["free", "paid"]);
     expect([first.done, second.done]).toEqual([false, false]);
 
     requests[1]!.answer();
     await settle();
     expect([first.done, second.done]).toEqual([true, true]);
-    expect(context.getString("kwong_pastry")).toBe("for orm");
+    expect(context.getString("kwong_pastry")).toBe("for paid");
   });
 
   it("finishes with the newest change when its own request had failed and was waiting to be retried", async () => {
-    const context = config.newContext().userKey("ling");
+    const context = config.newContext().attributeValue("plan", "free");
     const first = watch(context.build());
     await settle();
     requests[0]!.fail(503);
     await settle();
 
-    void context.userKey("orm").build();
+    void context.attributeValue("plan", "paid").build();
     await settle();
     expect(first.done).toBe(false);
     requests[1]!.answer();
     await settle();
     expect(first.done).toBe(true);
-    expect(context.getString("kwong_pastry")).toBe("for orm");
+    expect(context.getString("kwong_pastry")).toBe("for paid");
   });
 
   it("does not wait again for a context whose features came from another poll", async () => {
-    const context = config.newContext().userKey("ling");
+    const context = config.newContext().attributeValue("plan", "free");
     void context.build();
     await settle();
     requests[0]!.fail(503);
@@ -148,7 +148,7 @@ describe("build() with polling and a server-evaluated key", () => {
     ["is in flight", () => {}],
     ["is waiting to be retried", () => requests[0]!.fail(503)],
   ])("stops waiting when the config is closed while the request %s", async (_name, prepare) => {
-    const build = watch(config.newContext().userKey("ling").build());
+    const build = watch(config.newContext().attributeValue("plan", "free").build());
     await settle();
     prepare();
     await settle();
@@ -161,7 +161,7 @@ describe("build() with polling and a server-evaluated key", () => {
   });
 
   it("stops waiting when FeatureHub rejects the key", async () => {
-    const build = watch(config.newContext().userKey("ling").build());
+    const build = watch(config.newContext().attributeValue("plan", "free").build());
     await settle();
     requests[0]!.fail(404);
     await settle();

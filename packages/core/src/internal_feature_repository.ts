@@ -4,6 +4,17 @@ import type { FeatureHubRepository } from "./featurehub_repository";
 import { type FeatureRolloutStrategy, type FeatureState, SSEResultState } from "./models";
 import { Applied } from "./strategy_matcher";
 
+/**
+ * How an edge service notifies the repository of what it fetched for one context: see
+ * InternalFeatureRepository.receiverForContext. Once the context has changed, everything it is given is ignored.
+ */
+export interface ContextReceiver {
+  /** false once the context has changed, when there is no more use for what is being fetched */
+  readonly current: boolean;
+  notify(state: SSEResultState, data: unknown, source: string): void;
+  markEnvironmentStale(): void;
+}
+
 export interface InternalFeatureRepository extends FeatureHubRepository {
   // called when the context of a server-evaluated key changes: the features held are for the old
   // context, so readiness goes from Ready to Stale until the new context's features arrive
@@ -14,6 +25,14 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
    * features of each context apart can follow it. It never fails.
    */
   contextChanged?(header: string): Promise<void>;
+
+  /**
+   * For your own edge service, when it is sent the context (a server-evaluated key): take one receiver for each
+   * request or connection as you start it, with the header contextChange was given, and notify through it. An answer
+   * for a previous context, features and failure alike, is then ignored. Given to notify directly it would be taken for
+   * the current context's, which could bring back values from before the change.
+   */
+  receiverForContext?(header: string): ContextReceiver;
 
   /**
    * The source of the shared store that supplies every feature in read-only mode: its full sets replace what is held,
@@ -59,7 +78,8 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
 
   /**
    * Applies the strategies for the context. `nowMs` is the time (milliseconds since the epoch) to evaluate
-   * at: the current time a DATE or DATETIME attribute uses when the context does not supply it. Without it the clock is read as the strategies are applied.
+   * at: the current time a DATE or DATETIME attribute uses when the context does not supply it. Without it
+   * the clock is read as the strategies are applied.
    */
   apply(
     strategies: Array<FeatureRolloutStrategy>,

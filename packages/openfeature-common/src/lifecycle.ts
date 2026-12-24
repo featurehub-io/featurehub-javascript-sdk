@@ -1,4 +1,5 @@
 import {
+  ErrorCode,
   type EvaluationContext,
   type Logger,
   ProviderFatalError,
@@ -12,11 +13,21 @@ import type {
   FeatureState,
   InternalFeatureRepository,
 } from "featurehub-javascript-core-sdk";
-import { ClientEvalFeatureContext, EdgeType, Readyness } from "featurehub-javascript-core-sdk";
+import {
+  ClientEvalFeatureContext,
+  deletedFeature,
+  EdgeType,
+  isSameFeature,
+  isStoreSource,
+  Readyness,
+  updatedFeatures,
+} from "featurehub-javascript-core-sdk";
 
 import {
+  AnotherUserError,
   ContextNotReadyError,
   contextSignature,
+  contextUser,
   InvalidContextError,
   isClientEvaluatedKey,
   toContextRecord,
@@ -89,17 +100,16 @@ const given = (value: string | undefined): string | undefined =>
  * the server and web SDKs, so the shared base stays SDK-agnostic.
  */
 export interface ProviderEventSink {
-  emit(event: string, details?: { message?: string; flagsChanged?: string[] }): void;
+  emit(
+    event: string,
+    details?: { message?: string; flagsChanged?: string[]; errorCode?: ErrorCode },
+  ): void;
 }
 
 const PROVIDER_READY = "PROVIDER_READY";
 const PROVIDER_ERROR = "PROVIDER_ERROR";
 const PROVIDER_CONFIGURATION_CHANGED = "PROVIDER_CONFIGURATION_CHANGED";
 const PROVIDER_STALE = "PROVIDER_STALE";
-
-/** what an application can see of a feature, besides its version: any of it changing is a change to report */
-const fingerprint = (f: FeatureState): string =>
-  JSON.stringify([f.id, f.type, f.value ?? null, f.l === true, f.v ?? null]);
 
 /**
  * Applies the transport selected by the provider options. Explicit
@@ -172,10 +182,16 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   protected activeSignature: string | undefined;
   /** the context whose features are held; not the active one while a context change is in progress */
   protected heldSignature: string | undefined;
+  /** Server-evaluated keys: the one user the provider is for, once a context has said who it is */
+  private user: { key: string | undefined } | undefined;
   /** when the active context became active */
   protected contextChangedAt = 0;
   /** the active context's features did not arrive in time, and OpenFeature has been told that the change is over */
   protected contextTimedOut = false;
+  /** the application's context is one FeatureHub cannot represent, which is an error until it gives another */
+  protected contextInvalid = false;
+  /** FeatureHub has sent a full set for the context: a store's features may be out of date from then on */
+  private sourceAnswered = false;
 
   private started = false;
   /** the connection has stopped for good (connection failed, or environment stale) */
@@ -183,7 +199,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   private staleEmitted = false;
   private lastReadiness: Readyness = Readyness.NotReady;
   /** key → the feature last seen, so polls that change nothing stay silent. */
-  private readonly seenFeatures = new Map<string, FeatureState>();
+  private seenFeatures = new Map<string, FeatureState>();
   /** the context those features are for */
   private seenSignature: string | undefined;
   private seenPayload = false;
@@ -285,10 +301,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       },
       deleteFeature: (feature) => {
         // the feature with that id: another may have been made with the key since
-        const deleted = [...this.seenFeatures.values()].find((f) =>
-          f.id && feature?.id ? f.id === feature.id : f.key === feature?.key,
-        );
-        if (deleted && (!feature.version || feature.version >= (deleted.version ?? 0))) {
+        if (this.awaitsContext()) return;
+        const deleted = feature && deletedFeature(this.seenFeatures, feature);
+        if (deleted) {
           this.seenFeatures.delete(deleted.key);
           this.emitChanged([deleted.key]);
         }
@@ -345,8 +360,29 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (stopped) {
       this.stopped = true;
       // after the SDK's own READY, which it emits once initialize has resolved
-      setTimeout(() => this.emitStale(), 0);
+      this.emitStaleLater(cfg, false);
     }
+  }
+
+  /**
+   * The signature of a context the provider can use. With a server-evaluated key the first says who the user is.
+   * @throws InvalidContextError if FeatureHub cannot represent it, or it is another user's
+   */
+  protected usableSignature(context: EvaluationContext | undefined): string {
+    const signature = contextSignature(context);
+    if (!this.clientEval) {
+      const key = contextUser(context);
+      this.user ??= { key };
+      if (this.user.key !== key) throw new AnotherUserError();
+    }
+    return signature;
+  }
+
+  /** the context it started with had no user, which is not to say an anonymous one: the next says who it is */
+  protected noUserYet(): void {
+    this.user = undefined;
+    // optional, for configs from SDK versions without it
+    (this.sharedContext as { noUserYet?: () => void } | undefined)?.noUserYet?.();
   }
 
   /**
@@ -481,7 +517,10 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.sharedContext = undefined;
     this.activeSignature = undefined;
     this.heldSignature = undefined;
+    this.user = undefined;
     this.contextTimedOut = false;
+    this.contextInvalid = false;
+    this.sourceAnswered = false;
     const cfg = this.config;
     this.config = undefined;
     try {
@@ -560,7 +599,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         // a full set, which is the active context's: the SDK discards one for an earlier context
         this.heldSignature = this.activeSignature;
         // a recovery from no features; not the end of a context change (Stale -> Ready), which kept resolving
-        if (this.started && !wasReady) {
+        if (this.started && !wasReady && !this.contextInvalid) {
           this.eventSink.emit(PROVIDER_READY, { message: "FeatureHub repository is ready" });
         }
         break;
@@ -572,7 +611,10 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       case Readyness.Failed:
         this.ready = false;
         if (this.started) {
-          this.eventSink.emit(PROVIDER_ERROR, { message: "FeatureHub repository failed" });
+          this.eventSink.emit(PROVIDER_ERROR, {
+            message: "FeatureHub rejected the connection before sending any features",
+            errorCode: ErrorCode.PROVIDER_FATAL,
+          });
         }
         break;
       default:
@@ -597,15 +639,22 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       return;
     }
     // after OpenFeature's own event, which it emits once the change has settled
+    this.emitStaleLater(this.config, true);
+  }
+
+  /** the provider may have been closed by then, and initialised again with a config that has not stopped */
+  private emitStaleLater(cfg: FeatureHubConfig | undefined, again: boolean): void {
     setTimeout(() => {
-      this.staleEmitted = false;
+      if (this.config !== cfg || !this.stopped) return;
+      if (again) this.staleEmitted = false;
       this.emitStale();
     }, 0);
   }
 
   /** STALE once, after READY, while features are held; resolutions continue from the last features. */
   private emitStale(): void {
-    if (this.staleEmitted || !this.ready || !this.config) {
+    // an invalid context is an error until a valid one is given, which repeats it
+    if (this.staleEmitted || !this.ready || !this.config || this.contextInvalid) {
       return;
     }
     this.staleEmitted = true;
@@ -626,59 +675,55 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     fullSet: boolean,
     source = "",
   ): string[] {
+    if (!fullSet && this.awaitsContext()) return [];
+
     const baseline = !this.seenPayload;
-    const fromStore = source.endsWith("-store");
+    const fromStore = isStoreSource(source);
     // another context's values are expected to differ, and the context change itself tells the application
     const sameContext = this.seenSignature === this.heldSignature;
-    const changed: string[] = [];
+    if (fullSet && !sameContext) this.sourceAnswered = false;
 
-    // one for each key, as the repository takes them (update_rule_other_feature)
-    const delivered = new Map<string, FeatureState>();
-    for (const feature of features) {
-      const other = feature?.key ? delivered.get(feature.key) : undefined;
-      if (feature?.key && (!other || fromStore || (feature.version ?? 0) >= (other.version ?? 0))) {
-        delivered.set(feature.key, feature);
-      }
-    }
-
+    const seen = this.seenFeatures;
+    // what the repository made of it, by the same rule
+    this.seenFeatures = updatedFeatures(
+      seen,
+      features.filter((f) => f?.key).map((f) => f!),
+      {
+        fullSet,
+        fromStore,
+        replacesAll: fullSet && (this.readOnly || !sameContext),
+        sourceHasAnswered: this.sourceAnswered,
+      },
+    );
     if (fullSet) {
-      for (const key of [...this.seenFeatures.keys()]) {
-        if (!delivered.has(key)) {
-          this.seenFeatures.delete(key);
-          if (!baseline) {
-            changed.push(key);
-          }
-        }
-      }
       this.seenSignature = this.heldSignature;
+      if (!fromStore) this.sourceAnswered = true;
     }
+    this.seenPayload = true;
+    if (baseline) return [];
 
-    for (const [key, feature] of delivered) {
-      const seen = this.seenFeatures.get(key);
-      if (seen) {
-        const remade = !!seen.id && !!feature.id && seen.id !== feature.id;
-        const replaces = fullSet && (this.readOnly || (remade && !fromStore));
-        if (!replaces && (feature.version ?? 0) < (seen.version ?? 0)) {
-          continue; // out of date, so the repository has not applied it
-        }
-      }
+    // a renamed feature changes both its keys
+    const changed = [...seen.keys()].filter((key) => !this.seenFeatures.has(key));
+    for (const [key, feature] of this.seenFeatures) {
+      const was = seen.get(key);
       if (
-        seen
-          ? seen.version !== feature.version ||
-            (sameContext && fingerprint(seen) !== fingerprint(feature))
-          : !baseline
+        !was ||
+        was.version !== feature.version ||
+        (sameContext && !isSameFeature(was, feature))
       ) {
         changed.push(key);
       }
-      this.seenFeatures.set(key, feature);
     }
-
-    this.seenPayload = true;
     return changed;
   }
 
+  /** the features held are the previous context's, which a single update does not change */
+  private awaitsContext(): boolean {
+    return this.heldSignature !== undefined && this.heldSignature !== this.activeSignature;
+  }
+
   private emitChanged(keys: string[]): void {
-    if (!this.started || keys.length === 0) {
+    if (!this.started || keys.length === 0 || this.contextInvalid) {
       return;
     }
     this.eventSink.emit(PROVIDER_CONFIGURATION_CHANGED, { flagsChanged: keys });

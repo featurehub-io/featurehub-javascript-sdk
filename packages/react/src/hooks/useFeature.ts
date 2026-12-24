@@ -12,11 +12,14 @@ import useFeatureHub from "./useFeatureHub";
  */
 function useFeature<T = boolean>(key: string): T | undefined {
   const featurehub = useFeatureHub();
-  const [value, setValue] = useState(featurehub.client.feature(key).value);
+  const { client } = featurehub;
+  const [held, setHeld] = useState(() => ({ client, key, value: client.feature(key).value }));
+  // never another client's, which is another user's with a server-evaluated key
+  const value = held.client === client && held.key === key ? held.value : client.feature(key).value;
 
   useEffect(() => {
-    const listener = (fsh: FeatureStateHolder) => setValue(fsh.value);
-    const feature = featurehub.client.feature(key);
+    const listener = (fsh: FeatureStateHolder) => setHeld({ client, key, value: fsh.value });
+    const feature = client.feature(key);
     const listenerHandler = feature.addListener(listener);
 
     // if we already have a value when this request is made, trigger the listener otherwise we can use the
@@ -26,9 +29,9 @@ function useFeature<T = boolean>(key: string): T | undefined {
     }
 
     return () => {
-      featurehub.client.feature(key).removeListener(listenerHandler);
+      client.feature(key).removeListener(listenerHandler);
     };
-  }, [featurehub, key]);
+  }, [client, key]);
 
   return value as unknown as T | undefined;
 }

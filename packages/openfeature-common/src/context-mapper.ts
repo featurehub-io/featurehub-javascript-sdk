@@ -1,4 +1,4 @@
-import type { EvaluationContext } from "@openfeature/core";
+import { ErrorCode, type EvaluationContext } from "@openfeature/core";
 import {
   type ContextAttribute,
   StrategyAttributeWellKnownNames,
@@ -33,13 +33,36 @@ const WELL_KNOWN_KEYS = new Set(
 /** Raised when an OpenFeature context contains a value FeatureHub cannot represent. */
 export class InvalidContextError extends Error {
   readonly key: string;
-  constructor(key: string) {
+  /** OpenFeature's, which its SDKs report for an initialisation that fails with this */
+  readonly code = ErrorCode.INVALID_CONTEXT;
+  constructor(key: string, message?: string) {
     super(
-      `Context attribute '${key}' is an object or contains nested objects; FeatureHub attributes must be strings, numbers, booleans, date-times, or lists of those.`,
+      message ??
+        `Context attribute '${key}' is an object or contains nested objects; FeatureHub attributes must be strings, numbers, booleans, date-times, or lists of those.`,
     );
     this.name = "InvalidContextError";
     this.key = key;
   }
+}
+
+/**
+ * Raised for a context of another user, with a server-evaluated key: a provider is for one user only
+ * (featurehub-protocol.yaml providers.context_change.single_context.one_user).
+ */
+export class AnotherUserError extends InvalidContextError {
+  constructor() {
+    super(
+      "targetingKey",
+      "A provider with a server-evaluated API key is for one user, and this context is another's: to sign in, sign " +
+        "out or change to another user, close this provider and create a new one.",
+    );
+    this.name = "AnotherUserError";
+  }
+}
+
+/** The user a context is for: undefined is an anonymous one. */
+export function contextUser(context: EvaluationContext | undefined): string | undefined {
+  return mapEvaluationContext(context).userkey || undefined;
 }
 
 /**

@@ -12,7 +12,7 @@ import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
 import {
   type BaseProviderOptions,
   captureFeature,
-  contextSignature,
+  contextUser,
   type FeatureEvaluation,
   FeatureHubProviderCore,
   type FeatureKind,
@@ -39,6 +39,8 @@ export interface FeatureHubProviderOptions extends BaseProviderOptions<FeatureHu
    *   resolution for another changes it, and waits for the features to be
    *   fetched, as do those that follow, one after the other. They are for a
    *   single user (a batch process, say): use a client-evaluated key for many.
+   *   The first resolution says who the user is, and one for another user is
+   *   `INVALID_CONTEXT`.
    *
    * Defaults to `FEATUREHUB_CLIENT_API_KEY`, else `FEATUREHUB_SERVER_API_KEY`. With no host and no key
    * (in code or the environment), a `configFactory` can supply a config whose features come from stores.
@@ -129,9 +131,12 @@ export class FeatureHubProvider
 
     // a context FeatureHub cannot represent fails before anything connects. It is active from the start, as
     // features a store has are taken to be the first context's
-    this.activeSignature = contextSignature(context);
+    this.activeSignature = this.usableSignature(context);
     const cfg = this.startConfig();
-    await this.within(deadline, this.changeContext(cfg, context));
+    const changed = this.changeContext(cfg, context);
+    // often there is only a global context by now, so the first resolution says who the user is
+    if (contextUser(context) === undefined) this.noUserYet();
+    await this.within(deadline, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
   }
 
@@ -192,6 +197,13 @@ export class FeatureHubProvider
     defaultValue: unknown,
     logger: Logger,
   ): Promise<ResolutionDetails<unknown>> {
+    if (this.config && !this.clientEval) {
+      try {
+        this.usableSignature(context); // it says who the user is, even if there are no features for it yet
+      } catch {
+        // evaluating it says so
+      }
+    }
     return this.resolveAsync(flagKey, kind, defaultValue, logger, () =>
       this.evaluate(flagKey, context),
     );
@@ -211,7 +223,7 @@ export class FeatureHubProvider
       return captureFeature(cfg.context(toContextRecord(context)).feature(flagKey));
     }
 
-    const signature = contextSignature(context);
+    const signature = this.usableSignature(context);
     if (this.holds(signature)) {
       return this.capture(flagKey);
     }

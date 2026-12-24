@@ -521,3 +521,47 @@ it("follows a change of only a feature's lock", async () => {
   const { snapshot } = store.featureSnapshot({ includeStrategies: true });
   expect(snapshot.features[0]!.l).toBe(true);
 });
+
+// snapshot_store.copy: the repository's rules for renamed features, and for a store that is out of date
+it("follows a rename, which neither a late update nor another store undoes", async () => {
+  for (const state of [SSEResultState.Features, SSEResultState.Feature]) {
+    const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+    const store = new FeatureSnapshotStore(config);
+    const send = async (feature: FeatureState, source: string, how = state) => {
+      const data = how === SSEResultState.Features ? [feature] : feature;
+      config.repository().notify(how, data, source);
+      await tick();
+      const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+      return snapshot.features.map((f) => `${f.key}:${f.version}`);
+    };
+    const old = { ...f1(), key: "omu" };
+    const renamed = { ...f1(), key: "omu_co" };
+
+    expect(await send(old, "test", SSEResultState.Features)).toEqual(["omu:2"]);
+    expect(await send(renamed, "test")).toEqual(["omu_co:2"]);
+    expect(await send(old, "redis-store")).toEqual(["omu_co:2"]);
+    expect(await send({ ...old, version: 1 }, "test", SSEResultState.Feature)).toEqual([
+      "omu_co:2",
+    ]);
+    config.close();
+  }
+});
+
+it("follows a change of only a feature's strategies", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+  const store = new FeatureSnapshotStore(config);
+  config.repository().notify(SSEResultState.Features, [f1()], "test");
+  await tick();
+  const strategies = [{ id: "s1", percentage: 1000000, value: "taro" }];
+  config.repository().notify(SSEResultState.Feature, f1(strategies), "test");
+  await tick();
+  const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+  expect(snapshot.features[0]!.strategies).toEqual(strategies);
+  config.close();
+});
+
+it("keeps the exports a clock part of the ETag needed", async () => {
+  const { clockBoundaries, snapshotEtag } = await import("../index");
+  expect(clockBoundaries([])).toEqual([]);
+  expect(snapshotEtag("kwong", true, [1], 2)).toBe(snapshotEtag("kwong"));
+});

@@ -7,8 +7,10 @@
  */
 export type { ContextAttribute, MappedContext } from "./context-mapper";
 export {
+  AnotherUserError,
   ContextNotReadyError,
   contextSignature,
+  contextUser,
   InvalidContextError,
   isClientEvaluatedKey,
   mapEvaluationContext,

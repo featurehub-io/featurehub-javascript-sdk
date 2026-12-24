@@ -203,17 +203,17 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     const after = new Promise((resolve) => (answer = resolve));
     const t = setup({
       "": [feature("kwong_pastry", "omu&co")],
-      "userkey=lingling": { features: [feature("kwong_pastry", "always wonder")], after },
-      "userkey=orm": [feature("kwong_pastry", "keep silent")],
+      "plan=free": { features: [feature("kwong_pastry", "always wonder")], after },
+      "plan=paid": [feature("kwong_pastry", "keep silent")],
     });
     await t.start();
-    const read = (targetingKey?: string) =>
-      t.client.getStringDetails("kwong_pastry", "chago", targetingKey ? { targetingKey } : {});
+    const read = (plan?: string) =>
+      t.client.getStringDetails("kwong_pastry", "chago", plan ? { plan } : {});
 
     // even the context whose features are still held waits, once a change has started
-    const reads = [read("lingling"), read("orm"), read("lingling"), read()];
+    const reads = [read("free"), read("paid"), read("free"), read()];
     await tick();
-    expect(t.requests()).toEqual(["", "userkey=lingling"]);
+    expect(t.requests()).toEqual(["", "plan=free"]);
 
     answer();
     const results = await Promise.all(reads);
@@ -233,32 +233,31 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     const t = setup(
       {
         "": [feature("kwong_pastry", "omu&co")],
-        "userkey=lingling": [feature("kwong_pastry", "always wonder")],
-        "userkey=orm": { features: [feature("kwong_pastry", "keep silent", 2)], after },
+        "plan=free": [feature("kwong_pastry", "always wonder")],
+        "plan=paid": { features: [feature("kwong_pastry", "keep silent", 2)], after },
       },
       100,
     );
     await t.start();
-    const read = (targetingKey: string) =>
-      t.client.getStringDetails("kwong_pastry", "chago", { targetingKey });
+    const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
 
-    expect((await read("lingling")).value).toBe("always wonder");
-    expect(await read("orm")).toMatchObject({
+    expect((await read("free")).value).toBe("always wonder");
+    expect(await read("paid")).toMatchObject({
       value: "chago",
       errorCode: ErrorCode.PROVIDER_NOT_READY,
     });
     // waited for again, but not asked for again
-    expect((await read("orm")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
-    expect(t.requests()).toEqual(["", "userkey=lingling", "userkey=orm"]);
+    expect((await read("paid")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(t.requests()).toEqual(["", "plan=free", "plan=paid"]);
 
     answer();
     await tick();
-    expect((await read("orm")).value).toBe("keep silent");
+    expect((await read("paid")).value).toBe("keep silent");
     expect(t.requests()).toHaveLength(3);
 
-    // the features held are orm's now, so lingling's are fetched
-    await read("lingling");
-    expect(t.requests().at(-1)).toBe("userkey=lingling");
+    // the features held are for paid now, so those for free are fetched
+    await read("free");
+    expect(t.requests().at(-1)).toBe("plan=free");
   });
 
   it("waits at most waitForReadyMs, its turn included, and does not change the context for nobody", async () => {
@@ -266,9 +265,9 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     const t = setup(
       {
         "": [feature("kwong_pastry", "omu&co")],
-        "userkey=lingling": { features: [], after: never },
-        "userkey=orm": { features: [], after: never },
-        "userkey=fiona": { features: [], after: never },
+        "plan=free": { features: [], after: never },
+        "plan=paid": { features: [], after: never },
+        "plan=trial": { features: [], after: never },
       },
       200,
     );
@@ -276,31 +275,30 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
 
     const started = Date.now();
     const results = await Promise.all(
-      ["lingling", "orm", "fiona"].map((targetingKey) =>
-        t.client.getStringDetails("kwong_pastry", "chago", { targetingKey }),
+      ["free", "paid", "trial"].map((plan) =>
+        t.client.getStringDetails("kwong_pastry", "chago", { plan }),
       ),
     );
 
     expect(results.every((d) => d.errorCode === ErrorCode.PROVIDER_NOT_READY)).toBe(true);
     expect(Date.now() - started).toBeLessThan(550);
-    expect(t.requests()).not.toContain("userkey=fiona");
+    expect(t.requests()).not.toContain("plan=trial");
   });
 
   it("serves only the context whose features it holds once the connection has stopped", async () => {
     const t = setup({
       "": [feature("kwong_pastry", "omu&co")],
-      "userkey=lingling": [feature("kwong_pastry", "always wonder")],
+      "plan=free": [feature("kwong_pastry", "always wonder")],
     });
     await t.start();
-    const read = (targetingKey: string) =>
-      t.client.getStringDetails("kwong_pastry", "chago", { targetingKey });
-    await read("lingling");
+    const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
+    await read("free");
 
     t.repo().notify(SSEResultState.Failure, null, "test");
 
-    expect((await read("orm")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
-    expect((await read("lingling")).value).toBe("always wonder");
-    expect(t.requests()).toEqual(["", "userkey=lingling"]);
+    expect((await read("paid")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect((await read("free")).value).toBe("always wonder");
+    expect(t.requests()).toEqual(["", "plan=free"]);
   });
 
   it("fails initialisation on an initial context it cannot send, leaving no connection behind", async () => {
@@ -725,4 +723,83 @@ describe("passive polling whose first request failed", () => {
       }
     },
   );
+});
+
+// featurehub-protocol.yaml single_context.one_user
+describe("a server-evaluated key is for one user", () => {
+  const plan = (value: string, user?: string) => ({
+    plan: value,
+    ...(user === undefined ? {} : { targetingKey: user }),
+  });
+  const answers = {
+    "": [feature("kwong_pastry", "for nobody yet")],
+    "plan=free,userkey=orm": [feature("kwong_pastry", "for orm")],
+    "plan=free,userkey=ling": [feature("kwong_pastry", "for free")],
+    "plan=paid,userkey=ling": [feature("kwong_pastry", "for paid")],
+    "plan=free": [feature("kwong_pastry", "for anonymous")],
+  };
+
+  afterEach(async () => {
+    await OpenFeature.clearProviders();
+  });
+
+  it("refuses another user, and affects nothing else", async () => {
+    const t = setup(answers);
+    await t.start();
+    const read = (value: string, user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan(value, user));
+
+    // the first resolution says who the user is
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
+    for (const other of ["orm", undefined]) {
+      const refused = await read("free", other);
+      expect(refused).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+      expect(refused.errorMessage).toMatch(/create a new one/);
+      expect(refused.errorMessage).not.toMatch(/ling|orm/);
+    }
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
+    expect(await read("paid", "ling")).toMatchObject({ value: "for paid" });
+    expect(t.requests()).toEqual(["", "plan=free,userkey=ling", "plan=paid,userkey=ling"]);
+    expect(t.client.providerStatus).toBe(ProviderStatus.READY);
+  });
+
+  it("refuses a sign-in after an anonymous first resolution", async () => {
+    const t = setup(answers);
+    await t.start();
+    const read = (user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan("free", user));
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+    expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+  });
+
+  it("takes the user of a resolution that fails, as its features have not come", async () => {
+    const t = setup({ ...answers, "": { features: [], after: new Promise(() => {}) } }, 50);
+    await expect(t.start()).rejects.toThrow("did not become ready");
+    const read = (user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan("free", user));
+    expect(await read()).toMatchObject({ errorCode: ErrorCode.PROVIDER_NOT_READY });
+    t.repo().notify(SSEResultState.Features, [feature("kwong_pastry", "for nobody yet")], "test");
+    expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+  });
+
+  it("refuses another user than the one it was initialised with", async () => {
+    const t = setup(answers);
+    await t.provider.initialize(plan("free", "ling"));
+    await expect(
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", "orm"), console),
+    ).resolves.toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+    await t.provider.onClose();
+  });
+
+  it("is for another user once it is closed and initialised again", async () => {
+    const t = setup(answers);
+    await t.provider.initialize(plan("free", "orm"));
+    await t.provider.onClose();
+    await t.provider.initialize(plan("free", "ling"));
+    await expect(
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("paid", "ling"), console),
+    ).resolves.toMatchObject({ value: "for paid" });
+    await t.provider.onClose();
+  });
 });

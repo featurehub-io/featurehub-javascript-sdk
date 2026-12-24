@@ -2,7 +2,12 @@ import type { ClientContext, ContextAttribute, ContextRecord } from "./client_co
 import { xFeatureHubHeader } from "./context_header";
 import type { EdgeService } from "./edge_service";
 import type { EvaluatedFeature } from "./evaluated_feature";
-import { type EdgeServiceSupplier, type FeatureHubConfig, fhLog } from "./feature_hub_config";
+import {
+  type EdgeServiceSupplier,
+  type FeatureHubConfig,
+  fhLog,
+  UserChangedError,
+} from "./feature_hub_config";
 import type { FeatureStateHolder } from "./feature_state";
 import type { FeatureStateBaseHolder } from "./feature_state_holders";
 import type { FeatureHubRepository } from "./featurehub_repository";
@@ -262,6 +267,10 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _xHeader: string | undefined;
   private _clientCount = 0;
   private _configClosed = false;
+  // the one user it is for, and the context last built, which a refused change goes back to
+  private _built:
+    | { user: string | undefined; attributes: Map<string, ContextAttribute> }
+    | undefined;
   // counts the calls to build(), so that each waits for the newest one's features
   private _builds = 0;
   // each ends the wait of a build()
@@ -312,9 +321,15 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   /**
    * Asks for the features of the context as it is now, and waits for them, for up to featuresTimeoutMs. If the
    * context is changed and built again meanwhile, it waits for the newest one's: this one's will never be held.
+   *
+   * The first call says who the user is, and having no user key is being anonymous.
+   *
+   * @throws UserChangedError if the user key is another one than the first call's: another user needs a new config.
+   * The context goes back to the one last built, and nothing is requested
    */
   async build(): Promise<ClientContext> {
     if (this._configClosed) return this;
+    this.checkUser();
 
     const build = ++this._builds;
     const finished = new Promise<void>((resolve) => {
@@ -333,6 +348,25 @@ export class ServerEvalFeatureContext extends BaseClientContext {
 
     await finished;
     return this;
+  }
+
+  private checkUser(): void {
+    const user = this._userKey || undefined;
+    if (this._built && this._built.user !== user) {
+      this._userKey = this._built.user;
+      this._attributes = new Map(this._built.attributes);
+      throw new UserChangedError();
+    }
+    this._built = { user, attributes: new Map(this._attributes) };
+  }
+
+  /**
+   * What was built had no user yet, rather than an anonymous one, so the next build() says who the user is.
+   *
+   * @internal for the OpenFeature server provider, which starts before any resolution has said
+   */
+  noUserYet(): void {
+    this._built = undefined;
   }
 
   private async fetchFeatures(): Promise<void> {

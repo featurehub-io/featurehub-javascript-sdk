@@ -6,6 +6,7 @@ import {
   RolloutStrategyFieldType as T,
 } from "../models";
 import { MatcherRegistry, parseSemanticVersion } from "../strategy_matcher";
+import vectors from "./fixtures/string_vectors.json";
 
 // rollout-strategies.yaml 2.0.0: SEMANTIC_VERSION is SemVer 2.0.0 with node-semver ranges, and NUMBER's string
 // conditionals never match. The vectors are the specification's matcher_vectors for those types.
@@ -15,6 +16,21 @@ function matches(type: T, conditional: C, values: Array<unknown>, supplied: unkn
 }
 
 describe("rollout-strategies.yaml 2.0.0 matchers", () => {
+  describe("STRING", () => {
+    it.each(vectors.regex_vectors)("REGEX $pattern, supplied $supplied, is $result", (vector) => {
+      expect(matches(T.String, C.Regex, [vector.pattern], vector.supplied)).toBe(vector.result);
+    });
+
+    it.each(vectors.unicode_vectors)(
+      "does not normalise: $conditional $values, supplied $supplied, is $result",
+      (vector) => {
+        expect(matches(T.String, vector.conditional as C, vector.values, vector.supplied)).toBe(
+          vector.result,
+        );
+      },
+    );
+  });
+
   describe("NUMBER", () => {
     it.each([
       [C.Equals, [1, 2], "1.0", true],
@@ -56,6 +72,19 @@ describe("rollout-strategies.yaml 2.0.0 matchers", () => {
       [C.Excludes, ["1.x || >=3.0.0"], "2.0.0", true],
     ])("%s %o, supplied %o, is %s", (conditional, values, supplied, result) => {
       expect(matches(T.SemanticVersion, conditional, values, supplied)).toBe(result);
+    });
+
+    // as node-semver, which the specification follows
+    it.each(["", " "])("takes the blank range '%s' as every release", (range) => {
+      expect(matches(T.SemanticVersion, C.Includes, [range], "1.2.3")).toBe(true);
+      expect(matches(T.SemanticVersion, C.Excludes, [range], "1.2.3")).toBe(false);
+      expect(matches(T.SemanticVersion, C.Includes, [range], "1.2.3-beta")).toBe(false);
+    });
+
+    it("does not take a part above 9007199254740991 as a version", () => {
+      const [largest, larger] = ["9007199254740991.0.0", "9007199254740992.0.0"];
+      expect(matches(T.SemanticVersion, C.Equals, [largest], largest)).toBe(true);
+      expect(matches(T.SemanticVersion, C.Equals, [larger], larger)).toBe(false);
     });
 
     it("orders pre-releases by SemVer precedence and ignores build metadata", () => {
