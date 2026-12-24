@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.16.1, feature store 1.7.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -44,9 +44,10 @@ Follows FeatureHub protocol 1.16.1, feature store 1.7.0, rollout strategies 2.1.
 - An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.
 - A feature deleted and made again with the same key replaces the old one. It kept its old value until its version passed the old feature's.
 - After a streaming event that cannot be read, Node reconnects without a `Last-Event-ID`, so that the lost change arrives.
-- The snapshot client is ready again after going back to a context when another's request failed.
+- The snapshot client is ready again after going back to a context when another's request failed, and after building the first context when its URL is the one already fetched.
+- A config with no Edge URL and no API key, such as one with a YAML store for local development, gives each `newContext()` a context of its own, and evaluates the features here, for any number of users. They all shared one, whose strategies were not evaluated.
 - A late delete of a feature no longer removes another made since with the same key, and a delete discards an update held back by catch-and-release for the feature.
-- With passive polling, a refresh that fails after features have arrived is logged. The rejection was unhandled, which ended a Node process.
+- With passive polling, a refresh that fails after features have arrived is logged. The rejection was unhandled, which ended a Node process. Once FeatureHub has rejected the API key, reading a feature asks for nothing more.
 - With passive polling, reading a feature that is not held asks FeatureHub for features, at most once an interval, in the OpenFeature providers too. After a failed first request nothing asked again, so every feature stayed without a value.
 - `FeatureSnapshotStore` follows a change of only a feature's lock.
 - The OpenFeature providers emit `PROVIDER_CONFIGURATION_CHANGED` when a feature's value or lock changes without a new version, as a date rule does with a server-evaluated key.

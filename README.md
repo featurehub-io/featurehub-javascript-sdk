@@ -479,6 +479,8 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 > The SDK enforces this. The first `build()` says who the user is, and having no user key is being anonymous. After that,
 > `build()` with another user key is rejected with `UserChangedError`: nothing is requested, and the context goes back to
 > what it was. Signing in and signing out are a change of user too. For another user, close the config and create a new one.
+> A config with no Edge URL and no API key, such as one that reads features from a YAML file, evaluates them locally and takes
+> any number of users.
 >
 > When your one user's attributes change, their own previous values are returned in the same way until the new ones arrive.
 > With an OpenFeature provider, change the context through OpenFeature only, never on the provider's config yourself.

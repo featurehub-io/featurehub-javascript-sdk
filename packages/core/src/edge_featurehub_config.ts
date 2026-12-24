@@ -316,7 +316,9 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     repository = repository || this.repository();
     edgeService = edgeService || this.edgeServiceProvider();
 
-    if (this._clientEval) {
+    // with no connection the features come from stores, and are evaluated here for any number of users
+    // (featurehub-protocol.yaml providers.local_evaluation_rule)
+    if (this._clientEval || edgeService === noopEdgeServiceProvider) {
       return new ClientEvalFeatureContext(
         repository,
         this.getOrCreateEdgeService(edgeService, repository),
@@ -349,7 +351,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   public edgePollFromUsage() {
-    if (this._isClosed) return;
+    // once FeatureHub has rejected the connection, which was logged then, nothing more is requested
+    if (this._isClosed || this.connectionFailed) return;
     // nothing awaits this: unhandled, a failed refresh would end a Node process. The features held are still used
     this._edgeServices.forEach(async (e) => {
       try {

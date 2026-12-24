@@ -107,6 +107,8 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   // an ETag belongs to the exact request URL it was fetched for (and so to its context)
   private _etag: { url: string; etag: string } | undefined;
   private _started = false;
+  // the last context given; none until there is one
+  private _contextHeader: string | undefined;
   // the features of the context in _requestUrl have arrived
   private _contextHeld = false;
   private _dead = false;
@@ -140,13 +142,17 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     return false;
   }
 
-  async contextChange(_header: string, attributes?: ContextRecord): Promise<void> {
+  async contextChange(header: string, attributes?: ContextRecord): Promise<void> {
     if (!this._sendContext) {
       return this.poll();
     }
 
     const url = snapshotRequestUrl(this._baseUrl, attributes);
-    if (url !== this._requestUrl) {
+    // the repository waits for the features of every new context, the first included, though its URL may be the one
+    // already fetched
+    const newContext = header !== this._contextHeader;
+    this._contextHeader = header;
+    if (url !== this._requestUrl || (newContext && this._contextHeld)) {
       this._requestUrl = url;
       this._contextChanges++;
       this._contextHeld = false;
