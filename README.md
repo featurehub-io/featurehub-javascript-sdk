@@ -465,7 +465,8 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
   attributes in a context evaluation and sends them off to the server for evaluation to get the new state of the features. If you
   want an accurate subsequent representation of the features, you should `await` this request. It waits until the features have
   arrived, whether polling or streaming, for at most 10 seconds (`ServerEvalFeatureContext.featuresTimeoutMs`). The features
-  are still used if they arrive later. If you change the context and call `.build()` again before the first has finished,
+  are still used if they arrive later. It also returns without them if the connection is closed or refused, so if it matters,
+  check that `fhConfig.readyness` is `Ready`. If you change the context and call `.build()` again before the first has finished,
   both wait for the newest change's features.
 - For client side evaluation, simply changing and using them in evaluations is all that is required. You can however use `.build()`,
   it is simply a no-op. You also do not have to use `await` if you do not `.build()` if you are using a client side key because
