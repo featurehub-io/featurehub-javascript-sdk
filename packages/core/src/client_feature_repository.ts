@@ -44,6 +44,14 @@ import {
 
 const LOCAL_YAML_STORE = "local-yaml-store";
 
+/** the features' keys and versions, and nothing else: what is not a feature could be a URL, with an API key */
+function loggable(data: unknown): string {
+  return (Array.isArray(data) ? data : [data])
+    .filter((f) => typeof f?.key === "string" && typeof f.version === "number")
+    .map((f) => `${f.key} v${f.version}`)
+    .join(", ");
+}
+
 export class ClientFeatureRepository implements InternalFeatureRepository {
   private hasReceivedInitialState = false;
   // a server-evaluated key's context is changing: the next full set is the new context's, applied at once
@@ -160,7 +168,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   public notify(state: SSEResultState, data: unknown, source: string) {
-    fhLog.trace(`received ${state} from ${source} ${JSON.stringify(data ?? "<none>")}`);
+    fhLog.trace(`received ${state} from ${source} ${loggable(data)}`);
 
     if (state !== null && state !== undefined) {
       switch (state) {

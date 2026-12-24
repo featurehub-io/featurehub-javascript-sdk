@@ -8,7 +8,7 @@ import type {
 } from "@openfeature/web-sdk";
 import { ErrorCode, OpenFeatureEventEmitter, ProviderFatalError } from "@openfeature/web-sdk";
 import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-client-sdk";
-import { EdgeFeatureHubConfig } from "featurehub-javascript-client-sdk";
+import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-client-sdk";
 import {
   asStale,
   type BaseProviderOptions,
@@ -232,16 +232,23 @@ export class FeatureHubWebProvider
   ): Promise<void> {
     this.changesInProgress++;
     try {
-      // asked again for the context still awaited: only what is left of the first wait. After that it is a new try
+      // asked again for the context still awaited: only what is left of the first wait. After that, or once nothing
+      // more will come, it is a new try
       const again =
         signature === this.activeSignature &&
+        !this.requestFailed &&
         Date.now() < this.contextChangedAt + this.waitForReadyMs;
       const deadline = (again ? this.contextChangedAt : Date.now()) + this.waitForReadyMs;
 
-      if (!again) {
-        await this.within(deadline, this.changeContext(cfg, context));
+      if (again) {
+        await this.contextRequest;
+      } else {
+        await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
       }
       try {
+        // with an interval of 0 nothing asks again
+        // (featurehub-protocol.yaml polling_transport.passive_polling.awaiting_with_zero_interval)
+        if (this.requestFailed && cfg.readiness !== Readyness.Ready) throw this.contextNotReady();
         await this.awaitActiveContext(cfg, deadline);
       } catch (e) {
         // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later

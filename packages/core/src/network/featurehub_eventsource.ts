@@ -1,6 +1,6 @@
 /* eslint-disable */
 import type { EdgeService } from "../edge_service";
-import { SDK_VERSION } from "./common";
+import { parseJson, SDK_VERSION } from "./common";
 import {
   configExtraHeaders,
   configHostQuery,
@@ -257,7 +257,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
           const data = holdsFeatures
             ? this.readFeatures(fName, (e as MessageEvent).data)
-            : JSON.parse((e as any).data);
+            : parseJson((e as any).data);
           if (holdsFeatures) this.received(id);
 
           if (fName === SSEResultState.Config) {
@@ -297,7 +297,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
    */
   private readFeatures(name: string, text: string): unknown {
     try {
-      const data: unknown = JSON.parse(text);
+      const data = parseJson(text);
       const isObject = (value: unknown) =>
         typeof value === "object" && value !== null && !Array.isArray(value);
       if (

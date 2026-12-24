@@ -9,7 +9,12 @@ import {
 } from "../feature_hub_config";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureEnvironmentCollection, type FeatureState, SSEResultState } from "../models";
-import { type FetchRequestOptions, type ModifyRequestFunction, SDK_VERSION } from "./common";
+import {
+  type FetchRequestOptions,
+  type ModifyRequestFunction,
+  parseJson,
+  SDK_VERSION,
+} from "./common";
 import { fetchUrl, loggableUrl } from "./request_url";
 
 export interface PollingService {
@@ -332,13 +337,7 @@ export class PollingBase implements PollingService {
    * (a proxy, a gateway) and is an error, as a network error is: nothing is applied and the next poll retries.
    */
   public static decodeEnvironments(body: string): FeatureEnvironmentCollection[] {
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(body);
-    } catch {
-      // the parser's error quotes the body, and an error page can repeat the URL that was asked for
-      throw new Error("FeatureHub responded with something that is not JSON");
-    }
+    const decoded = parseJson(body);
 
     if (!Array.isArray(decoded)) {
       throw new Error("FeatureHub responded with something other than an array of environments");

@@ -142,6 +142,46 @@ describe("what is logged", () => {
     expect(String(error)).not.toMatch(secrets);
   });
 
+  const feature1 = { id: "1", key: "tofu", version: 1, type: "STRING", value: "x", l: false };
+  it.each([
+    ["in place of a feature", "/?apiKey=chago"],
+    ["as its type", { ...feature1, type: "/?apiKey=chago" }],
+    ["as its version", { ...feature1, version: "/?apiKey=chago" }],
+    ["as its key", { ...feature1, key: { url: "/?apiKey=chago" } }],
+  ])("does not have a URL that is in the answer %s", (_where, item) => {
+    const lines = recorded();
+    new ClientFeatureRepository().notify(SSEResultState.Features, [feature1, item], "polling");
+    new ClientFeatureRepository().notify(SSEResultState.Feature, item, "streaming");
+    expect(lines.join("\n")).toContain("tofu");
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it.each(["features", "feature", "config"])(
+    "does not have what a stream sent as its %s, if it cannot be read",
+    (event) => {
+      const lines = recorded();
+      const provider = FeatureHubEventSourceClient.eventSourceProvider;
+      const listeners = new Map<string, (e: unknown) => void>();
+      const source: any = {
+        addEventListener: (name: string, listener: any) => listeners.set(name, listener),
+        close: () => {},
+      };
+      FeatureHubEventSourceClient.eventSourceProvider = () => source;
+      try {
+        const config = new EdgeFeatureHubConfig(host, apiKey);
+        const client = new FeatureHubEventSourceClient(config, config.repository() as any);
+        client.init();
+        listeners.get(event)!({ data: "/?apiKey=chago" });
+        client.close();
+        config.close();
+      } finally {
+        FeatureHubEventSourceClient.eventSourceProvider = provider;
+      }
+      expect(lines.join("\n")).toContain("Failed to understand");
+      expect(lines.join("\n")).not.toMatch(secrets);
+    },
+  );
+
   it("does not have the user's context when a snapshot request fails", async () => {
     const lines = recorded();
     const config = featureSnapshotConfig({

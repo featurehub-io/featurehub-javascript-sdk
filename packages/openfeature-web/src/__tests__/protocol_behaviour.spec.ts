@@ -653,6 +653,75 @@ describe("a context change whose features arrive late", () => {
   });
 });
 
+// featurehub-protocol.yaml polling_transport.passive_polling.awaiting_with_zero_interval
+describe("a context change with a polling interval of 0, whose request fails", () => {
+  let up: boolean;
+  let requests: number;
+
+  beforeEach(() => {
+    up = true;
+    requests = 0;
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      await new Promise((r) => setTimeout(r, 20));
+      if (!up) return new Response("", { status: 503 });
+      const value = `mango ${requests}`;
+      const features = [
+        { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value, l: false },
+      ];
+      return new Response(JSON.stringify([{ id: "env-ling", features }]));
+    });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await OpenFeature.clearProviders();
+    await OpenFeature.clearContexts();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 0 }],
+    ["active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])("ends then, and asking again makes a new request (%s)", async (mode, options) => {
+    const domain = `zero-${mode}`;
+    const setPlan = (plan: string) =>
+      OpenFeature.setContext(domain, { targetingKey: "ling", plan });
+    const client = OpenFeature.getClient(domain);
+    await setPlan("free");
+    await OpenFeature.setProviderAndWait(
+      domain,
+      new FeatureHubWebProvider({
+        host: "http://localhost:8085",
+        apiKey: "default/env-ling/server",
+        waitForReadyMs: 4000,
+        ...options,
+      }),
+    );
+    const before = requests;
+    const held = `mango ${before}`;
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(held);
+
+    up = false;
+    const started = Date.now();
+    const first = setPlan("paid");
+    await tick();
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(held); // still being asked for
+    await Promise.all([first, setPlan("paid")]); // the second waits for the same request
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(requests).toBe(before + 1);
+    expect(client.getStringDetails("kwong_pastry", "chago")).toMatchObject({
+      value: "chago",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+
+    up = true;
+    await setPlan("paid");
+    expect(requests).toBe(before + 2);
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(`mango ${before + 2}`);
+  });
+});
+
 // featurehub-protocol.yaml providers.initialisation.after_a_timeout
 describe("passive polling whose first request failed", () => {
   afterEach(async () => {

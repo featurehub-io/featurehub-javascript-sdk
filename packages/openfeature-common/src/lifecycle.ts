@@ -497,9 +497,20 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
 
   /** the only request there will be for the active context's features has failed (a polling interval of 0) */
   protected requestFailed = false;
+  /** ends with the last change of context, or its deadline */
+  protected contextRequest: Promise<void> = Promise.resolve();
 
   /** Changes the context, waiting until the deadline at most, and notes whether its only request failed */
-  protected async changeContextBy(
+  protected changeContextBy(
+    deadline: number,
+    cfg: FeatureHubConfig,
+    changed: Promise<unknown>,
+  ): Promise<void> {
+    this.contextRequest = this.contextChangedBy(deadline, cfg, changed);
+    return this.contextRequest;
+  }
+
+  private async contextChangedBy(
     deadline: number,
     cfg: FeatureHubConfig,
     changed: Promise<unknown>,
