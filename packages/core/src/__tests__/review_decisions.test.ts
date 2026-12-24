@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ClientFeatureRepository,
+  EdgeFeatureHubConfig,
+  FeatureHubEventSourceClient,
+  FeaturePostUpdater,
+  featureSnapshotConfig,
+  type FeatureState,
+  FeatureValueType,
+  fhLog,
+  PollingBase,
+  type RawUpdateFeatureListener,
+  Readyness,
+  SSEResultState,
+} from "../index";
+
+const feature = (id: string, key: string, value: string): FeatureState =>
+  ({ id, key, version: 1, type: FeatureValueType.String, value, l: false }) as FeatureState;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+// feature-store.yaml yaml.store.after_featurehub
+describe("a YAML store created once FeatureHub's features have arrived", () => {
+  const pastry = feature("1", "kwong-pastry", "from FeatureHub");
+  const fromFile = [feature("9", "tofu", "from the file"), feature("8", "kwong-pastry", "file")];
+
+  it("changes nothing, and no listener is told of it", async () => {
+    const repo = new ClientFeatureRepository();
+    repo.notify(SSEResultState.Features, [pastry], "polling");
+    const processUpdates = vi.fn();
+    repo.registerRawUpdateFeatureListener({
+      processUpdates,
+    } as unknown as RawUpdateFeatureListener);
+
+    repo.notify(SSEResultState.Features, fromFile, "local-yaml-store");
+    await Promise.resolve();
+
+    expect(repo.feature("kwong-pastry").value).toBe("from FeatureHub");
+    expect(repo.feature("tofu").exists).toBe(false);
+    expect(processUpdates).not.toHaveBeenCalled();
+  });
+
+  it("does not end the wait for the features of the user's new plan", () => {
+    const repo = new ClientFeatureRepository();
+    repo.notify(SSEResultState.Features, [pastry], "polling");
+    repo.notReady(); // their plan goes from free to paid
+    repo.notify(SSEResultState.Features, fromFile, "local-yaml-store");
+    expect(repo.readyness).toBe(Readyness.Stale);
+    expect(repo.feature("kwong-pastry").value).toBe("from FeatureHub");
+  });
+
+  it("still supplies them before that, or if FeatureHub never answers", () => {
+    const repo = new ClientFeatureRepository();
+    repo.notify(SSEResultState.Failure, null, "polling");
+    repo.notify(SSEResultState.Features, fromFile, "local-yaml-store");
+    expect(repo.feature("tofu").value).toBe("from the file");
+
+    const first = new ClientFeatureRepository();
+    first.notify(SSEResultState.Features, fromFile, "local-yaml-store");
+    first.notify(SSEResultState.Features, [pastry], "polling");
+    expect(first.feature("tofu").exists).toBe(false);
+  });
+});
+
+// featurehub-protocol.yaml featurehub_edge.request_url.in_logs
+describe("what is logged", () => {
+  const secrets = /chago|always-wonder|ling-pass|keep-silent|lingling/;
+  const host = "https://ling-user:ling-pass@omu.co/edge?token=chago";
+  const apiKey = "omu/kwong/always-wonder";
+
+  const recorded = () => {
+    const lines: string[] = [];
+    for (const level of ["trace", "log", "warn", "error"] as const) {
+      vi.spyOn(fhLog, level).mockImplementation((...args: any[]) => {
+        for (const a of args) {
+          const cause = a?.cause;
+          lines.push(`${level} ${a} ${JSON.stringify(a)} ${cause} ${cause?.input ?? ""}`);
+        }
+      });
+    }
+    return lines;
+  };
+  const failingFetch = vi.fn(async (url: any) => {
+    // as undici does for a URL it cannot parse
+    throw new TypeError(`Failed to parse URL from ${url}`, {
+      cause: Object.assign(new TypeError("Invalid URL"), { input: String(url) }),
+    });
+  });
+
+  it("does not have the query, the user or the API key of a URL when streaming", () => {
+    const lines = recorded();
+    const provider = FeatureHubEventSourceClient.eventSourceProvider;
+    const source: any = { addEventListener: () => {}, close: () => {} };
+    FeatureHubEventSourceClient.eventSourceProvider = () => source;
+    try {
+      const config = new EdgeFeatureHubConfig(host, apiKey);
+      const client = new FeatureHubEventSourceClient(config, config.repository() as any);
+      client.init();
+      source.onerror?.({ type: "error", target: { url: "https://omu.co/?token=chago" } });
+      client.close();
+      config.close();
+    } finally {
+      FeatureHubEventSourceClient.eventSourceProvider = provider;
+    }
+    expect(lines.join("\n")).toContain("https://omu.co");
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it("does not have them when polling, or in the error of a failed request", async () => {
+    const lines = recorded();
+    vi.stubGlobal("fetch", failingFetch);
+    class Polling extends PollingBase {
+      constructor() {
+        super(
+          `${host}&apiKey=${apiKey}`,
+          5000,
+          async () => "sha",
+          {},
+          () => {},
+        );
+      }
+    }
+    const error = await new Polling().poll().catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(`${error} ${error.cause?.input}`).not.toMatch(secrets);
+    expect(lines.join("\n")).toContain("https://omu.co");
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it("does not have the user's context when a snapshot request fails", async () => {
+    const lines = recorded();
+    const config = featureSnapshotConfig({
+      url: "/features?token=chago",
+      intervalMs: 0,
+      fetch: failingFetch as any,
+    });
+    await config.newContext().userKey("lingling").build();
+    config.close();
+    expect(lines.join("\n")).toContain("failed to fetch the feature snapshot");
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it("does not have them, or the application's headers, when updating a feature", async () => {
+    const lines = recorded();
+    vi.stubGlobal("fetch", failingFetch);
+    await new FeaturePostUpdater().post(
+      `https://omu.co/features/${apiKey}/pastry?token=chago`,
+      { value: true },
+      { extraHeaders: () => ({ authorization: "keep-silent" }) } as any,
+    );
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+});
+
+// featurehub-protocol.yaml featurehub_edge.polling.body
+it("polls again after a 236 whose body cannot be read, and stops after one that can", async () => {
+  const stale = vi.fn();
+  class Polling extends PollingBase {
+    constructor() {
+      super("https://omu.co/features?apiKey=a", 5000, async () => "sha", {}, stale);
+    }
+  }
+  const bodies = ["<html>", JSON.stringify([{ id: "e", features: [] }])];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      status: 236,
+      headers: new Headers(),
+      text: async () => bodies.shift(),
+    })),
+  );
+  const polling = new Polling();
+  await expect(polling.poll()).rejects.toThrow();
+  expect(polling.stopped).toBe(false);
+  expect(polling.environmentStale).toBe(false);
+  await polling.poll();
+  expect(stale).toHaveBeenCalledTimes(1);
+  expect(polling.environmentStale).toBe(true);
+});
+
+it("a wait for readiness ends when the config is closed", async () => {
+  const config = new EdgeFeatureHubConfig();
+  const started = Date.now();
+  const waiting = config.waitForReady(3000);
+  config.close();
+  expect(await waiting).toBe(Readyness.NotReady);
+  expect(Date.now() - started).toBeLessThan(1000);
+});

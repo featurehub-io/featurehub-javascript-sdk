@@ -223,6 +223,9 @@ export interface FeatureHubConfig {
    */
   readonly sendsContext?: boolean;
 
+  /** Polling with an interval of 0: each context's features are asked for once, and a failed request is not retried. */
+  readonly pollsOnce?: boolean;
+
   /**
    * The features come from a shared store alone, which is only read, and there is no connection to FeatureHub
    * (feature-store.yaml read_only).

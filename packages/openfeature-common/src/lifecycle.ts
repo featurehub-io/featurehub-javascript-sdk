@@ -45,6 +45,11 @@ import {
 // both platforms have it, but this package's tsconfig has neither the DOM nor the node types
 declare const setTimeout: (callback: () => void, ms: number) => unknown;
 declare const clearTimeout: (timer: unknown) => void;
+declare const setInterval: (callback: () => void, ms: number) => unknown;
+declare const clearInterval: (timer: unknown) => void;
+
+const ASK_AGAIN_MS = 1000;
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
 /** How the provider keeps its local repository up to date. */
 export type Transport = "streaming" | "polling" | "passive";
@@ -335,7 +340,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     cfg: FeatureHubConfig,
     waitMs: number = this.waitForReadyMs,
   ): Promise<void> {
-    const readiness = await cfg.waitForReady(waitMs);
+    const readiness = await this.waitAskingAgain(cfg, waitMs);
     const stopped = this.stopped || cfg.connectionFailed === true || cfg.environmentStale === true;
 
     if (readiness === Readyness.Failed) {
@@ -414,8 +419,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const signature = this.activeSignature;
 
     if (this.heldSignature !== signature && !this.stopped) {
-      this.refreshIfStale(cfg);
-      const readiness = await cfg.waitForReady(Math.max(0, deadline - Date.now()));
+      const readiness = await this.waitAskingAgain(cfg, Math.max(0, deadline - Date.now()));
       if (readiness === Readyness.Ready && this.activeSignature === signature) {
         this.heldSignature = signature;
       }
@@ -423,6 +427,25 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
 
     if (this.config !== cfg || this.heldSignature !== signature) {
       throw this.contextNotReady();
+    }
+  }
+
+  /**
+   * Waits until the features are there. With passive polling only a read asks FeatureHub again, and none may come while
+   * this waits (featurehub-protocol.yaml polling_transport.passive_polling.awaiting_features).
+   */
+  private async waitAskingAgain(cfg: FeatureHubConfig, waitMs: number): Promise<Readyness> {
+    // the connection decides whether an interval has passed, and FeatureHub can change how long that is
+    const ask = () => {
+      if (this.config === cfg && !this.stopped) this.refreshIfStale(cfg);
+    };
+    if (cfg.edgeType !== EdgeType.REST_PASSIVE) return cfg.waitForReady(waitMs);
+    ask();
+    const timer = setInterval(ask, ASK_AGAIN_MS);
+    try {
+      return await cfg.waitForReady(waitMs);
+    } finally {
+      clearInterval(timer);
     }
   }
 
@@ -466,7 +489,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       await Promise.race([
         work,
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+          // a longer timer, such as one with no limit, would end at once
+          timer = setTimeout(
+            resolve,
+            Math.min(LONGEST_TIMER_MS, Math.max(0, deadline - Date.now())),
+          );
         }),
       ]);
     } finally {

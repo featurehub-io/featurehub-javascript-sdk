@@ -37,7 +37,8 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), req.timeout || 3000);
 
-    fhLog.trace("FeatureUpdater", req, update);
+    // not where to, nor the headers: they have the API key and the application's own secrets
+    fhLog.trace("FeatureUpdater", req.method, update);
 
     try {
       const _url = `${req.protocol}//${req.host}${req.path}${req.search}`;
@@ -59,7 +60,8 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
       fhLog.trace(`update result -> ${response.status}`);
       return response.ok;
     } catch (e) {
-      fhLog.trace(`update result -> error ${e}`);
+      // the error can have the URL in it, whose path has the API key
+      fhLog.trace(`update result -> error ${(e as Error | undefined)?.name}`);
       return false;
     }
   }

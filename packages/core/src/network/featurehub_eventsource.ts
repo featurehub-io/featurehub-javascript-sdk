@@ -11,7 +11,7 @@ import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
-import { encodeQueryComponent } from "./request_url";
+import { encodeQueryComponent, loggableUrl } from "./request_url";
 
 export declare class EventSource {
   static readonly CLOSED: number;
@@ -208,7 +208,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
       `${this._config.url()}?${hostQuery ? hostQuery + "&" : ""}` +
       `contextSha=${this._contextSha}&sdk_version=${SDK_VERSION}`;
 
-    fhLog.trace("listening at ", url);
+    // the path ends with the API key
+    fhLog.trace("listening at ", loggableUrl(url).split("/features/")[0]);
 
     this.connectionStarted();
     const eventSource = FeatureHubEventSourceClient.eventSourceProvider(url, options);
@@ -419,7 +420,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
       this.scheduleReconnect(clean ? undefined : status, clean ? 1 : this._failures);
     } else {
       // the browser is reconnecting by itself (sending Last-Event-ID), and that request starts now
-      fhLog.trace("streaming connection lost, the browser is reconnecting", e);
+      // not the event itself, which has the URL
+      fhLog.trace("streaming connection lost, the browser is reconnecting");
       this.connectionStarted();
     }
   }

@@ -10,6 +10,7 @@ import {
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureEnvironmentCollection, type FeatureState, SSEResultState } from "../models";
 import { type FetchRequestOptions, type ModifyRequestFunction, SDK_VERSION } from "./common";
+import { fetchUrl, loggableUrl } from "./request_url";
 
 export interface PollingService {
   get frequency(): number;
@@ -91,7 +92,9 @@ export class PollingBase implements PollingService {
     this.url = url;
     this._frequency = frequency;
     this._configuredFrequency = frequency;
-    fhLog.trace(`Created polling client with url ${this.url} and frequency ${this._frequency}`);
+    fhLog.trace(
+      `Created polling client with url ${loggableUrl(url)} and frequency ${this._frequency}`,
+    );
     this._shaHeader = "0";
     this._callback = callback;
     this._busy = false;
@@ -241,7 +244,7 @@ export class PollingBase implements PollingService {
     const timeoutId = setTimeout(() => controller.abort(), req.timeout || 8000);
 
     try {
-      const response = await fetch(url, {
+      const response = await fetchUrl(fetch, url, {
         headers: req.headers,
         signal: controller.signal,
       });
@@ -540,7 +543,7 @@ export class FeatureHubPollingClient implements EdgeService {
       );
       const service = this._pollingService;
 
-      fhLog.trace(`featurehub: initialized polling client to ${this._url}`);
+      fhLog.trace(`featurehub: initialized polling client to ${loggableUrl(this._url)}`);
     }
   }
 

@@ -8,6 +8,7 @@ import {
   type FeatureState,
   FeatureValueType,
   type InternalFeatureRepository,
+  setTestPolling,
   SSEResultState,
   type UsageEvent,
 } from "featurehub-javascript-node-sdk";
@@ -723,6 +724,101 @@ describe("passive polling whose first request failed", () => {
       }
     },
   );
+});
+
+// featurehub-protocol.yaml polling_transport.passive_polling.awaiting_features
+describe("a resolution waiting for the features of the user's new plan", () => {
+  const free = { targetingKey: "ling", plan: "free" };
+  const paid = { targetingKey: "ling", plan: "paid" };
+  let answer: () => Response;
+  let requests = 0;
+  const features = (value: string) => () =>
+    new Response(
+      JSON.stringify([
+        {
+          id: "env-ling",
+          features: [{ id: "1", key: "kwong_pastry", version: 1, type: "STRING", value, l: false }],
+        },
+      ]),
+    );
+
+  const start = async (options: object) => {
+    requests = 0;
+    answer = features("mango");
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      return answer();
+    });
+    setTestPolling(true);
+    const provider = new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server",
+      ...options,
+    });
+    await provider.initialize(free);
+    const read = (context: object) =>
+      provider.resolveStringEvaluation("kwong_pastry", "chago", context as never, console);
+    expect((await read(free)).value).toBe("mango");
+    answer = () => new Response("", { status: 503 });
+    return { provider, read };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setTestPolling(false);
+  });
+
+  it("asks again, at most once an interval, when passive polling fails", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 1200, waitForReadyMs: 8000 });
+    const before = requests;
+    const waiting = read(paid);
+    await new Promise((r) => setTimeout(r, 1100));
+    expect(requests).toBe(before + 1);
+    answer = features("durian");
+    expect(await waiting).toMatchObject({ value: "durian" });
+    expect(requests).toBe(before + 2);
+    await provider.onClose();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 0 }],
+    ["active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])(
+    "ends once the only request has failed, with an interval of 0 (%s)",
+    async (_name, options) => {
+      const { provider, read } = await start({ ...options, waitForReadyMs: 5000 });
+      const started = Date.now();
+      for (let i = 0; i < 2; i++) {
+        expect(await read(paid)).toMatchObject({
+          value: "chago",
+          errorCode: ErrorCode.PROVIDER_NOT_READY,
+        });
+      }
+      expect(Date.now() - started).toBeLessThan(1000);
+      // going back to the plan whose features are held makes the request again
+      answer = features("mango again");
+      expect((await read(free)).value).toMatch(/mango/);
+      await provider.onClose();
+    },
+  );
+
+  it("ends when the provider is closed", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 5000, waitForReadyMs: 5000 });
+    const started = Date.now();
+    const waiting = read(paid);
+    await new Promise((r) => setTimeout(r, 50));
+    await provider.onClose();
+    expect(await waiting).toMatchObject({ errorCode: ErrorCode.PROVIDER_NOT_READY });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("can wait without a time limit", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 600, waitForReadyMs: Infinity });
+    const waiting = read(paid);
+    setTimeout(() => (answer = features("durian")), 200);
+    expect(await waiting).toMatchObject({ value: "durian" });
+    await provider.onClose();
+  });
 });
 
 // featurehub-protocol.yaml single_context.one_user

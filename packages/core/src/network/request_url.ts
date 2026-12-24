@@ -9,6 +9,30 @@ export function splitUrl(url: string): [base: string, query: string] {
   return queryAt === -1 ? [whole, ""] : [whole.substring(0, queryAt), whole.substring(queryAt + 1)];
 }
 
+/**
+ * A URL as it may be logged, whatever the level: without its query, which can hold the user's context and API keys, and
+ * without a user and password (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+ */
+export function loggableUrl(url: string): string {
+  return splitUrl(url)[0].replace(/^([^/]*\/\/)[^/]*@/, "$1");
+}
+
+/** fetch, whose errors can have the URL in them, and are logged */
+export async function fetchUrl(
+  doFetch: typeof fetch,
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  try {
+    return await doFetch(url, init);
+  } catch (e) {
+    const cause = (e as { cause?: unknown } | undefined)?.cause;
+    const input = (cause as { input?: unknown } | undefined)?.input;
+    if (![e, cause, input].some((text) => String(text).includes(url))) throw e;
+    throw new Error(`the request to ${loggableUrl(url)} failed: the URL is not valid`);
+  }
+}
+
 /** encodeURIComponent for a query: a ' is encoded too, as fetch and EventSource would send it so anyway */
 export function encodeQueryComponent(value: string): string {
   return encodeURIComponent(value).replace(/'/g, "%27");

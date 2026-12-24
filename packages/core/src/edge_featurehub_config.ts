@@ -284,6 +284,11 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return !this._clientEval && (!this._noopMode || this._ownEdgeService);
   }
 
+  get pollsOnce(): boolean {
+    const interval = this._timeout ?? defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds;
+    return this._edgeType !== EdgeType.STREAMING && interval === 0;
+  }
+
   get isReadOnly(): boolean {
     return this._readOnly;
   }
@@ -489,7 +494,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     const deadline = Date.now() + timeoutMs;
 
     while (this.readiness !== Readyness.Ready) {
-      if (Date.now() >= deadline) break;
+      if (this._isClosed || Date.now() >= deadline) break;
       // nothing will make it ready: it failed before any features, or it holds the last features it will get
       if (this.readiness === Readyness.Failed) break;
       if (

@@ -8,7 +8,11 @@ import type {
 } from "@openfeature/server-sdk";
 import { OpenFeatureEventEmitter } from "@openfeature/server-sdk";
 import type { FeatureHubConfig } from "featurehub-javascript-node-sdk";
-import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
+import {
+  EdgeFeatureHubConfig,
+  Readyness,
+  ServerEvalFeatureContext,
+} from "featurehub-javascript-node-sdk";
 import {
   type BaseProviderOptions,
   captureFeature,
@@ -88,6 +92,8 @@ export class FeatureHubProvider
 
   /** the last of the resolutions waiting to use the one active context (server-evaluated keys) */
   private turns: Promise<unknown> = Promise.resolve();
+  /** the only request there will be for the active context's features has failed (an interval of 0) */
+  private requestFailed = false;
 
   /**
    * Settings not given in code come from the environment, setting by setting (featurehub-protocol.yaml
@@ -285,7 +291,23 @@ export class FeatureHubProvider
       throw this.contextNotReady(); // nothing can be fetched
     }
     if (this.activeSignature !== signature) {
-      await this.within(deadline, this.changeContext(cfg, context));
+      this.requestFailed = false;
+      const asked = Date.now();
+      let answered = false;
+      await this.within(
+        deadline,
+        this.changeContext(cfg, context).then(() => (answered = true)),
+      );
+      // build() also ends if the answer takes too long, but then it may still come
+      this.requestFailed =
+        answered &&
+        cfg.pollsOnce === true &&
+        cfg.readiness !== Readyness.Ready &&
+        Date.now() - asked < ServerEvalFeatureContext.featuresTimeoutMs;
+    }
+    // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
+    if (this.requestFailed && cfg.readiness !== Readyness.Ready) {
+      throw this.contextNotReady();
     }
     await this.awaitActiveContext(cfg, deadline);
   }

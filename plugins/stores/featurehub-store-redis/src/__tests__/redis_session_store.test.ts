@@ -1413,6 +1413,102 @@ describe("RedisSessionStore", () => {
     });
   });
 
+  // feature-store.yaml redis_store.write: known_features = to_write
+  describe("what is written once Redis has lost everything", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    const fiona = feat({ id: "fiona", key: "fiona" });
+    const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`) ?? "[]");
+
+    it("does not have a feature another process had deleted before this one's last write", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await flushAsync();
+      seedRedis(redis, [orm]); // another process hears of the deletion first
+      repo.notify(SSEResultState.Feature, { ...orm, version: 2 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([{ ...orm, version: 2 }]);
+
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, { ...orm, version: 3 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([{ ...orm, version: 3 }]);
+      store.close();
+    });
+
+    it("has one that another process had added, and the names FeatureHub last sent", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await flushAsync();
+      seedRedis(redis, [ling, orm, fiona]);
+      const renamed = { ...ling, key: "lingling" };
+      repo.notify(SSEResultState.Feature, renamed, "streaming-service");
+      await flushAsync();
+
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, { ...orm, version: 2 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([renamed, { ...orm, version: 2 }, fiona]);
+      // the repository has not been given fiona yet
+      redis.emit("ready");
+      await flushAsync();
+      await flushAsync();
+      expect(repo.feature("fiona").exists).toBe(true);
+      store.close();
+    });
+  });
+
+  // feature-store.yaml redis_store.attach.on_error
+  describe("a first read that only succeeds later", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    const stored = () =>
+      JSON.parse(redis.store.get(`featurehub_${ENV_ID}`) ?? "[]").map((f: FeatureState) => f.key);
+    beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    const startWithoutRedis = async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      redis.readFailTimes = 1000;
+      const initialised = store.init();
+      repo.notify(SSEResultState.Features, [ling], "streaming-service");
+      await initialised;
+      await flushAsync();
+      redis.readFailTimes = 0;
+      return store;
+    };
+
+    it("writes what FeatureHub sent to an empty Redis, without waiting for its next update", async () => {
+      const store = await startWithoutRedis();
+      expect(redis.store.size).toBe(0);
+      redis.emit("ready");
+      await flushAsync();
+      expect(stored()).toEqual(["ling"]);
+      store.close();
+    });
+
+    it.each([
+      ["a refresh", () => redis.emit("ready")],
+      [
+        "an update",
+        () => repo.notify(SSEResultState.Feature, { ...ling, version: 2 }, "streaming-service"),
+      ],
+      ["a full set", () => repo.notify(SSEResultState.Features, [ling], "streaming-service")],
+      ["a deletion", () => repo.notify(SSEResultState.DeleteFeature, feat({ id: "x" }), "sse")],
+    ])("removes what FeatureHub no longer has when it is %s", async (_name, act) => {
+      seedRedis(redis, [ling, orm]);
+      const store = await startWithoutRedis();
+      act();
+      await flushAsync();
+      await flushAsync();
+      expect(stored()).toEqual(["ling"]);
+      expect(repo.feature("orm").exists).toBe(false);
+      store.close();
+    });
+  });
+
   it("sorts ids by code unit for the sha", async () => {
     const { store } = makeStore(redis, repo);
     await store.init();

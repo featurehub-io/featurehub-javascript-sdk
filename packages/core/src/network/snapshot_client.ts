@@ -16,7 +16,13 @@ import {
 import { decodeFeatureSnapshot } from "../feature_snapshot";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { SSEResultState } from "../models";
-import { encodeQueryComponent, ownParameters, sendableQuery, splitUrl } from "./request_url";
+import {
+  encodeQueryComponent,
+  fetchUrl,
+  ownParameters,
+  sendableQuery,
+  splitUrl,
+} from "./request_url";
 
 export interface FeatureSnapshotClientOptions {
   /** the full URL of the snapshot server's features endpoint; it may already have query parameters */
@@ -256,7 +262,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
     try {
       const doFetch = this._fetch ?? globalThis.fetch;
-      const response = await doFetch(url, {
+      const response = await fetchUrl(doFetch, url, {
         headers: this.requestHeaders(url),
         signal: controller.signal,
       });

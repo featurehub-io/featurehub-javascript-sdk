@@ -262,7 +262,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     const stored = held && this._withoutUnremoved(held);
     this._removing.push(...(held ?? []).filter((f) => removed.has(f.id)));
     // an update may be the first to find that Redis has lost them, so the whole set is written
-    const existing = stored ?? this._known ?? this._lastFeatures;
+    const existing = stored ?? this._whatRedisHad();
     if (!existing) {
       // never a lone feature as the whole set: a process that starts later would take it for every feature
       await singleNode?.unwatch();
@@ -301,6 +301,31 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     this._unwritten = this._unwritten.filter(
       (f) => !features.some((w) => w.id === f.id && (w.version ?? -1) >= (f.version ?? -1)),
     );
+  }
+
+  /**
+   * What to write again if Redis has lost the features: what it last had, so as not to bring back what another process
+   * removed, with FeatureHub's updates that could not be written. Before anything was read, what FeatureHub has sent.
+   */
+  private _whatRedisHad(): FeatureState[] | undefined {
+    return this._lastFeatures
+      ? this._mergeFeatures(
+          this._unwritten,
+          this._asSent(this._withoutUnremoved(this._lastFeatures)),
+          new Set(),
+        )
+      : this._known;
+  }
+
+  /**
+   * If Redis could not be read when the store was attached, the first operation that can does what attaching would have:
+   * writes what FeatureHub has sent, without the stored features its full set leaves out
+   * (feature-store.yaml redis_store.attach.on_error).
+   */
+  private async _attachLate(): Promise<void> {
+    if (this._lastFeatures === undefined && this._known) {
+      await this._handleProcessUpdates(this._known);
+    }
   }
 
   /** Runs an operation after those before it have finished, whether or not they failed. */
@@ -342,6 +367,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── startup load and periodic refresh ───────────────────────────────────
 
   private async _refreshFromRedis(): Promise<void> {
+    if (this._pending === 0) await this._attachLate();
     const currentSha = await this._client.get(this._shaKey());
     // a refresh only reads. If Redis has lost the features, FeatureHub's next update writes them: written from
     // here, a process that had been disconnected could bring back features deleted meanwhile
@@ -428,6 +454,8 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── async handlers for RawUpdateFeatureListener callbacks ───────────────
 
   private async _handleProcessUpdates(features: FeatureState[]): Promise<void> {
+    // the features the set leaves out are judged against those stored, which may not have been read yet
+    this._lastFeatures ??= (await this._readFeaturesFromRedis()) ?? undefined;
     await this._storeFeatures(features, new Set(this._missingFrom(features).map((f) => f.id)));
   }
 
@@ -464,6 +492,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   }
 
   private async _handleDeleteFeature(feature: FeatureState): Promise<void> {
+    await this._attachLate();
     const stored = await this._readFeaturesFromRedis();
     const removed = (stored ?? this._lastFeatures ?? []).filter((f) => this._isSame(f, feature));
     // if Redis has lost them all, the rest are written. In a cluster an attempt can have removed it and failed before
@@ -706,7 +735,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
     if (this._known) this._known = this._mergeFeatures([feature], this._known, new Set());
     this._unremoved = this._unremoved.filter((u) => !this._isSame(feature, u));
-    void this._write("processUpdate", [feature], () => this._storeFeatures([feature]));
+    void this._write("processUpdate", [feature], async () => {
+      await this._attachLate();
+      await this._storeFeatures([feature]);
+    });
   }
 
   deleteFeature(feature: FeatureState, source: string): void {
