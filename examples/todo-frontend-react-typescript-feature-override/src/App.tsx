@@ -13,7 +13,7 @@ import { Configuration, type Todo, TodoServiceApi } from "./api";
 
 let todoApi: TodoServiceApi;
 let initialized = false;
-let fhConfig: EdgeFeatureHubConfig;
+let fhConfig: EdgeFeatureHubConfig | undefined;
 let fhClient: ClientContext;
 let userName = "fred";
 
@@ -113,7 +113,7 @@ class App extends React.Component<object, { todos: TodoData }> {
   }
 
   override componentWillUnmount(): void {
-    fhConfig.close(); // tidy up
+    fhConfig?.close(); // tidy up
   }
 
   async addTodo(title: string) {
@@ -177,7 +177,11 @@ class App extends React.Component<object, { todos: TodoData }> {
               onClick={(e) => {
                 e.preventDefault();
                 userName = this.userName.value;
-                fhClient.userKey(this.userName.value).build();
+                // a server-evaluated key is for one user, so another user needs a new config
+                fhConfig?.close();
+                fhConfig = undefined;
+                initialized = false;
+                void this.initializeFeatureHub();
               }}
             >
               Set name

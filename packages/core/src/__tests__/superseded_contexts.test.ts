@@ -33,8 +33,9 @@ const until = async (check: () => boolean) => {
   }
 };
 
-const LING = "userkey=ling";
-const ORM = "userkey=orm";
+// one user, whose plan changes: a server-evaluated key is never for two
+const FREE = "plan=free,userkey=ling";
+const PAID = "plan=paid,userkey=ling";
 const pastry = (value: string) =>
   ({
     id: "1",
@@ -51,12 +52,14 @@ const slow =
     return webCryptoHexHash(algorithm, data);
   };
 
+const planOf = (header: string) => header.slice(5, 9);
+
 /** a repository whose context is changed as ServerEvalFeatureContext does it */
 function follow(repo: ClientFeatureRepository, edge: EdgeService, header: string) {
   repo.notReady();
   if (edge.requiresReplacementOnHeaderChange()) edge.close();
   void repo.contextChanged(header);
-  return edge.contextChange(header, { userkey: header.split("=")[1]! }).catch(() => {});
+  return edge.contextChange(header, { userkey: "ling", plan: planOf(header) }).catch(() => {});
 }
 
 class TestPoller extends PollingBase {
@@ -69,7 +72,7 @@ describe("a request for an earlier context", () => {
   let requests: Array<{
     header: string | undefined;
     sha: string | null;
-    user: string;
+    plan: string;
     ifNoneMatch: string | undefined;
     res: ServerResponse;
   }>;
@@ -105,7 +108,7 @@ describe("a request for an earlier context", () => {
       requests.push({
         header,
         sha: q.get("contextSha"),
-        user: q.get("userkey") ?? header?.split("=")[1] ?? "",
+        plan: q.get("plan") ?? planOf(header ?? ""),
         ifNoneMatch: req.headers["if-none-match"],
         res,
       });
@@ -145,29 +148,29 @@ describe("a request for an earlier context", () => {
 
     it.each([403, 236, 500, 200, 304])("is ignored when it is answered %i", async (status) => {
       edge = create();
-      void follow(repo, edge, LING);
+      void follow(repo, edge, FREE);
       await until(() => requests.length === 1);
-      const orm = follow(repo, edge, ORM);
-      if (status === 200) accept(0, "for ling");
-      else reply(0, status, status === 236 ? "for ling" : undefined);
+      const paid = follow(repo, edge, PAID);
+      if (status === 200) accept(0, "for free");
+      else reply(0, status, status === 236 ? "for free" : undefined);
 
       await until(() => requests.length === 2);
-      expect(requests[1]!.user).toBe("orm");
+      expect(requests[1]!.plan).toBe("paid");
       expect(repo.connectionFailed).toBe(false);
       expect(repo.environmentStale).toBe(false);
       expect(repo.getString("kwong_pastry")).toBeUndefined();
 
-      accept(1, "for orm");
-      await orm;
-      expect(repo.getString("kwong_pastry")).toBe("for orm");
+      accept(1, "for paid");
+      await paid;
+      expect(repo.getString("kwong_pastry")).toBe("for paid");
       expect(repo.readyness).toBe(Readyness.Ready);
     });
 
     it("still fails when the new one is rejected too", async () => {
       edge = create();
-      void follow(repo, edge, LING);
+      void follow(repo, edge, FREE);
       await until(() => requests.length === 1);
-      void follow(repo, edge, ORM);
+      void follow(repo, edge, PAID);
       reply(0, 403);
       await until(() => requests.length === 2);
       reply(1, 403);
@@ -176,36 +179,36 @@ describe("a request for an earlier context", () => {
 
     it("is ignored after a change back to the same context", async () => {
       edge = create();
-      void follow(repo, edge, LING);
+      void follow(repo, edge, FREE);
       await until(() => requests.length === 1);
-      void follow(repo, edge, ORM);
-      const again = follow(repo, edge, LING);
+      void follow(repo, edge, PAID);
+      const again = follow(repo, edge, FREE);
       reply(0, 403);
-      await until(() => requests.length >= 2 && requests.at(-1)!.user === "ling");
+      await until(() => requests.length >= 2 && requests.at(-1)!.plan === "free");
       expect(repo.connectionFailed).toBe(false);
-      requests.slice(1).forEach((_, i) => accept(i + 1, "for ling"));
+      requests.slice(1).forEach((_, i) => accept(i + 1, "for free"));
       await again;
-      expect(repo.getString("kwong_pastry")).toBe("for ling");
+      expect(repo.getString("kwong_pastry")).toBe("for free");
     });
   });
 
   it("polling sends the header and the contextSha of one context, however slow the SHA", async () => {
-    // ling's SHA arrives after orm's
-    TestPoller.hash = slow((data) => (data === LING ? 40 : 10));
+    // the SHA for free arrives after the one for paid
+    TestPoller.hash = slow((data) => (data === FREE ? 40 : 10));
     edge = polling();
     for (const pause of [0, 1, 5, 20, 45]) {
-      void follow(repo, edge, LING);
+      void follow(repo, edge, FREE);
       await wait(pause);
       void (edge as FeatureHubPollingClient).poll().catch(() => {});
-      const orm = follow(repo, edge, ORM);
+      const paid = follow(repo, edge, PAID);
       void (edge as FeatureHubPollingClient).poll().catch(() => {});
       const answering = setInterval(
         () => requests.filter((r) => !r.res.writableEnded).forEach((r) => r.res.end("[]")),
         5,
       );
-      await orm;
+      await paid;
       clearInterval(answering);
-      expect(requests.at(-1)!.header).toBe(ORM);
+      expect(requests.at(-1)!.header).toBe(PAID);
     }
     for (const r of requests) expect(r.sha).toBe(await contextSha(r.header!));
   });
@@ -216,11 +219,11 @@ describe("a request for an earlier context", () => {
       intervalMs: 0,
       headers: { "if-none-match": '"tofu"', "If-None-Match": '"tofu"' },
     });
-    const ling = follow(repo, edge, LING);
+    const free = follow(repo, edge, FREE);
     await until(() => requests.length === 1);
     expect(requests[0]!.ifNoneMatch).toBeUndefined();
     requests[0]!.res.end("[]");
-    await ling;
+    await free;
   });
 });
 
@@ -246,8 +249,8 @@ describe("a stream for an earlier context", () => {
     addEventListener(name: string, l: (e: unknown) => void) {
       this.listeners[name] = l;
     }
-    send(name: string, data: unknown) {
-      this.listeners[name]!({ data: JSON.stringify(data) });
+    send(name: string, data: unknown, lastEventId?: string) {
+      this.listeners[name]!({ data: JSON.stringify(data), lastEventId });
     }
     close() {
       this.closed = true;
@@ -287,39 +290,39 @@ describe("a stream for an earlier context", () => {
     ["a 403", (s: FakeStream) => s.onerror?.({ code: 403 })],
     ["a failure", (s: FakeStream) => s.send("failure", null)],
     ["edge.stale", (s: FakeStream) => s.send("config", { "edge.stale": true })],
-    ["features", (s: FakeStream) => s.send("features", [pastry("for ling")])],
+    ["features", (s: FakeStream) => s.send("features", [pastry("for free")])],
     ["an ended connection", (s: FakeStream) => s.onerror?.({})],
   ])("is ignored: %s", async (_name, end) => {
-    await follow(repo, edge, LING);
-    const ling = FakeStream.all[0]!;
+    await follow(repo, edge, FREE);
+    const free = FakeStream.all[0]!;
     FeatureHubEventSourceClient.contextHash = slow(() => 20);
 
     // without the repository's or the context's help
-    const orm = edge.contextChange(ORM);
-    end(ling);
-    await orm;
-    end(ling);
+    const paid = edge.contextChange(PAID);
+    end(free);
+    await paid;
+    end(free);
 
     expect(repo.connectionFailed).toBe(false);
     expect(repo.environmentStale).toBe(false);
-    expect(ling.closed).toBe(true);
+    expect(free.closed).toBe(true);
     expect(repo.getString("kwong_pastry")).toBeUndefined();
-    expect(FakeStream.all.map((s) => s.header)).toEqual([LING, ORM]);
-    FakeStream.all[1]!.send("features", [pastry("for orm")]);
-    expect(repo.getString("kwong_pastry")).toBe("for orm");
+    expect(FakeStream.all.map((s) => s.header)).toEqual([FREE, PAID]);
+    FakeStream.all[1]!.send("features", [pastry("for paid")]);
+    expect(repo.getString("kwong_pastry")).toBe("for paid");
   });
 
   it("is never asked for with another's contextSha", async () => {
-    FeatureHubEventSourceClient.contextHash = slow((data) => (data === LING ? 40 : 10));
+    FeatureHubEventSourceClient.contextHash = slow((data) => (data === FREE ? 40 : 10));
     for (const pause of [0, 1, 5, 20, 45]) {
-      void follow(repo, edge, LING);
+      void follow(repo, edge, FREE);
       await wait(pause);
       void edge.poll();
-      const orm = follow(repo, edge, ORM);
+      const paid = follow(repo, edge, PAID);
       void edge.poll();
-      await orm;
+      await paid;
       await wait(45);
-      expect(FakeStream.all.at(-1)!.header).toBe(ORM);
+      expect(FakeStream.all.at(-1)!.header).toBe(PAID);
       expect(FakeStream.all.filter((s) => !s.closed).length).toBe(1);
     }
     for (const s of FakeStream.all) {
@@ -327,21 +330,37 @@ describe("a stream for an earlier context", () => {
     }
   });
 
+  it("sends no Last-Event-ID until the new context's full set has arrived", async () => {
+    await follow(repo, edge, FREE);
+    FakeStream.all[0]!.send("features", [pastry("for free")], "1");
+    expect(edge.lastEventId).toBe("1");
+
+    await follow(repo, edge, PAID);
+    const paid = FakeStream.all[1]!;
+    paid.send("ack", {}, "2");
+    expect(edge.lastEventId).toBeUndefined();
+    // not applied, so Edge must not be told that we have it
+    paid.send("feature", { ...pastry("for paid"), version: 2 }, "2");
+    expect(edge.lastEventId).toBeUndefined();
+    paid.send("features", [pastry("for paid")], "3");
+    expect(edge.lastEventId).toBe("3");
+  });
+
   it("stays open when the same context is asked for again", async () => {
-    await follow(repo, edge, LING);
-    await edge.contextChange(LING);
+    await follow(repo, edge, FREE);
+    await edge.contextChange(FREE);
     expect(FakeStream.all.length).toBe(1);
 
     FeatureHubEventSourceClient.contextHash = slow(() => 10);
-    await Promise.all([edge.contextChange(ORM), edge.contextChange(ORM)]);
-    expect(FakeStream.all.map((s) => s.header)).toEqual([LING, ORM]);
+    await Promise.all([edge.contextChange(PAID), edge.contextChange(PAID)]);
+    expect(FakeStream.all.map((s) => s.header)).toEqual([FREE, PAID]);
   });
 
   it("is not opened once it is closed while the SHA is worked out", async () => {
     FeatureHubEventSourceClient.contextHash = slow(() => 10);
-    const ling = follow(repo, edge, LING);
+    const free = follow(repo, edge, FREE);
     edge.close();
-    await ling;
+    await free;
     expect(FakeStream.all).toEqual([]);
   });
 });
@@ -349,39 +368,39 @@ describe("a stream for an earlier context", () => {
 describe("a custom edge service's receiver", () => {
   it("ignores everything for an earlier context", () => {
     const repo = new ClientFeatureRepository();
-    void repo.contextChanged(LING);
-    const ling = repo.receiverForContext(LING);
-    ling.notify(SSEResultState.Features, [pastry("for ling")], "tofu-transport");
-    expect(repo.getString("kwong_pastry")).toBe("for ling");
+    void repo.contextChanged(FREE);
+    const free = repo.receiverForContext(FREE);
+    free.notify(SSEResultState.Features, [pastry("for free")], "tofu-transport");
+    expect(repo.getString("kwong_pastry")).toBe("for free");
 
     repo.notReady();
-    void repo.contextChanged(ORM);
+    void repo.contextChanged(PAID);
     const late = () => {
-      ling.notify(SSEResultState.Features, [pastry("late")], "tofu-transport");
-      ling.notify(SSEResultState.Feature, { ...pastry("late"), version: 9 }, "tofu-transport");
-      ling.notify(SSEResultState.DeleteFeature, { id: "1", version: 0 }, "tofu-transport");
-      ling.notify(SSEResultState.Failure, null, "tofu-transport");
-      ling.markEnvironmentStale();
+      free.notify(SSEResultState.Features, [pastry("late")], "tofu-transport");
+      free.notify(SSEResultState.Feature, { ...pastry("late"), version: 9 }, "tofu-transport");
+      free.notify(SSEResultState.DeleteFeature, { id: "1", version: 0 }, "tofu-transport");
+      free.notify(SSEResultState.Failure, null, "tofu-transport");
+      free.markEnvironmentStale();
     };
     late();
-    expect(ling.current).toBe(false);
-    expect(repo.getString("kwong_pastry")).toBe("for ling");
+    expect(free.current).toBe(false);
+    expect(repo.getString("kwong_pastry")).toBe("for free");
     expect(repo.readyness).toBe(Readyness.Stale);
     expect(repo.connectionFailed || repo.environmentStale).toBe(false);
     // made late, for a context that is already over
-    expect(repo.receiverForContext(LING).current).toBe(false);
+    expect(repo.receiverForContext(FREE).current).toBe(false);
 
-    const orm = repo.receiverForContext(ORM);
-    orm.notify(SSEResultState.Features, [pastry("for orm")], "tofu-transport");
-    expect(repo.getString("kwong_pastry")).toBe("for orm");
+    const paid = repo.receiverForContext(PAID);
+    paid.notify(SSEResultState.Features, [pastry("for paid")], "tofu-transport");
+    expect(repo.getString("kwong_pastry")).toBe("for paid");
     expect(repo.readyness).toBe(Readyness.Ready);
 
-    // back to ling: another change, so the first receiver is still over
+    // back to free: another change, so the first receiver is still over
     repo.notReady();
-    void repo.contextChanged(LING);
+    void repo.contextChanged(FREE);
     late();
-    expect(repo.getString("kwong_pastry")).toBe("for orm");
-    expect(repo.receiverForContext(LING).current).toBe(true);
+    expect(repo.getString("kwong_pastry")).toBe("for paid");
+    expect(repo.receiverForContext(FREE).current).toBe(true);
   });
 
   it("is what an edge service is given by a config", async () => {
@@ -391,7 +410,7 @@ describe("a custom edge service's receiver", () => {
       contextChange: async (header) => {
         const receiver = repository.receiverForContext!(header);
         contexts.push(header);
-        await wait(header === LING ? 30 : 5);
+        await wait(header === FREE ? 30 : 5);
         receiver.notify(SSEResultState.Features, [pastry(header)], "tofu-transport");
       },
       clientEvaluated: () => false,
@@ -400,11 +419,11 @@ describe("a custom edge service's receiver", () => {
       poll: () => Promise.resolve(),
     }));
     const context = config.newContext();
-    void context.userKey("ling").build();
-    await context.userKey("orm").build();
+    void context.userKey("ling").attributeValue("plan", "free").build();
+    await context.attributeValue("plan", "paid").build();
     await wait(40);
-    expect(contexts).toEqual([LING, ORM]);
-    expect(context.getString("kwong_pastry")).toBe(ORM);
+    expect(contexts).toEqual([FREE, PAID]);
+    expect(context.getString("kwong_pastry")).toBe(PAID);
     config.close();
     vi.restoreAllMocks();
   });

@@ -387,7 +387,12 @@ describe("FeatureHubProvider (server-evaluated key)", () => {
     await provider.resolveStringEvaluation("str-flag", "x", { targetingKey: "u1" }, noopLogger);
     expect(h.state.buildSnapshots).toHaveLength(2); // same context: served locally
 
-    await provider.resolveBooleanEvaluation("bool-flag", false, { targetingKey: "u2" }, noopLogger);
+    await provider.resolveBooleanEvaluation(
+      "bool-flag",
+      false,
+      { targetingKey: "u1", plan: "paid" },
+      noopLogger,
+    );
     expect(h.state.buildSnapshots).toHaveLength(3);
   });
 
@@ -402,20 +407,25 @@ describe("FeatureHubProvider (server-evaluated key)", () => {
     );
     expect(h.state.buildSnapshots.at(-1)).toEqual({ country: "NZ", userkey: "u1" });
 
-    // user u2 has no attributes — u1's country must not leak into u2's bundle
-    await provider.resolveBooleanEvaluation("bool-flag", false, { targetingKey: "u2" }, noopLogger);
-    expect(h.state.buildSnapshots.at(-1)).toEqual({ userkey: "u2" });
+    // the user's next context has no country, so the last one's must not be kept
+    await provider.resolveBooleanEvaluation(
+      "bool-flag",
+      false,
+      { targetingKey: "u1", plan: "paid" },
+      noopLogger,
+    );
+    expect(h.state.buildSnapshots.at(-1)).toEqual({ plan: "paid", userkey: "u1" });
   });
 
-  it("serialises concurrent resolutions for different contexts, so users never see each other's bundle", async () => {
+  it("serialises concurrent resolutions for different contexts, so none sees another's bundle", async () => {
     const provider = await readyProvider(SERVER_KEY);
 
-    // make evaluation results context-dependent: the flag is true for u1, false for u2
+    // make evaluation results context-dependent: the flag is true until the plan is paid
     h.holders.set("ctx-flag", {
       exists: true,
       getType: () => "BOOLEAN",
       getVersion: () => 1,
-      getValue: () => ({ value: h.state.currentContext["userkey"] === "u1" }),
+      getValue: () => ({ value: h.state.currentContext["plan"] !== "paid" }),
     });
 
     const r1 = provider.resolveBooleanEvaluation(
@@ -427,23 +437,31 @@ describe("FeatureHubProvider (server-evaluated key)", () => {
     const r2 = provider.resolveBooleanEvaluation(
       "ctx-flag",
       false,
-      { targetingKey: "u2" },
+      { targetingKey: "u1", plan: "paid" },
       noopLogger,
     );
     const [v1, v2] = await Promise.all([r1, r2]);
 
-    expect(v1.value).toBe(true); // u1's evaluation
+    expect(v1.value).toBe(true); // the first context's evaluation
     expect(v1.errorCode).toBeUndefined();
-    // u2's waited its turn, and has its own bundle
+    // the second's waited its turn, and has its own bundle
     expect(v2.value).toBe(false);
     expect(v2.errorCode).toBeUndefined();
-    expect(h.state.buildSnapshots.slice(1)).toEqual([{ userkey: "u1" }, { userkey: "u2" }]);
+    expect(h.state.buildSnapshots.slice(1)).toEqual([
+      { userkey: "u1" },
+      { plan: "paid", userkey: "u1" },
+    ]);
   });
 
   it("force-closes on shutdown even with a shared server-eval context (no connection leak)", async () => {
     const provider = await readyProvider(SERVER_KEY);
     await provider.resolveBooleanEvaluation("bool-flag", false, { targetingKey: "u1" }, noopLogger);
-    await provider.resolveStringEvaluation("str-flag", "x", { targetingKey: "u2" }, noopLogger);
+    await provider.resolveStringEvaluation(
+      "str-flag",
+      "x",
+      { targetingKey: "u1", plan: "paid" },
+      noopLogger,
+    );
 
     expect(h.state.addClientCount).toBe(1); // shared context created once in initialize
 

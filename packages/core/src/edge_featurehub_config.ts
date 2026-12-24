@@ -116,7 +116,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private static _singleton: EdgeFeatureHubConfig | undefined;
 
   public static config(url?: string, apiKey?: string): EdgeFeatureHubConfig {
-    if (EdgeFeatureHubConfig._singleton) {
+    if (EdgeFeatureHubConfig._singleton && !EdgeFeatureHubConfig._singleton.isClosed) {
       if (
         EdgeFeatureHubConfig._singleton._originalUrl == (url ?? "") &&
         EdgeFeatureHubConfig._singleton._apiKey == (apiKey ?? "")

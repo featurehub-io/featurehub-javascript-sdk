@@ -306,7 +306,7 @@ describe("asking again for the context there is", () => {
     const config = new EdgeFeatureHubConfig("http://localhost", "default/kwong/server-key");
     config.restActive(0);
     const context = config.context({});
-    const built = context.userKey("ling").build();
+    const built = context.attributeValue("plan", "free").build();
     await requested(1);
     requests[0]!.answer(true);
     await built;
@@ -315,7 +315,7 @@ describe("asking again for the context there is", () => {
 
   it("waits for the request being made", async () => {
     const context = await forLing();
-    const first = context.userKey("orm").build();
+    const first = context.attributeValue("plan", "paid").build();
     await requested(2);
 
     let again = false;
@@ -325,7 +325,7 @@ describe("asking again for the context there is", () => {
 
     requests[1]!.answer(true);
     await Promise.all([first, second]);
-    expect(context.getString("ling")).toBe("userkey=orm");
+    expect(context.getString("ling")).toBe("plan=paid");
     expect(requests.length).toBe(2);
 
     await context.build(); // its features are held
@@ -334,7 +334,7 @@ describe("asking again for the context there is", () => {
 
   it("makes another request if that one failed, with an interval of 0 too", async () => {
     const context = await forLing();
-    const failed = context.userKey("orm").build();
+    const failed = context.attributeValue("plan", "paid").build();
     await requested(2);
     requests[1]!.answer(false);
     await failed;
@@ -343,7 +343,7 @@ describe("asking again for the context there is", () => {
     await requested(3);
     requests[2]!.answer(true);
     await again;
-    expect(context.getString("ling")).toBe("userkey=orm");
+    expect(context.getString("ling")).toBe("plan=paid");
   });
 });
 
@@ -359,7 +359,7 @@ describe("the snapshot client", () => {
         await new Promise((r) => setTimeout(r, 10));
         if (state.down) throw new Error("ECONNRESET");
         if (etag) return new Response(null, { status: 304 });
-        const user = new URL(url).searchParams.get("userkey")!;
+        const user = new URL(url).searchParams.get("plan")!;
         return new Response(JSON.stringify({ features: [feat("1", 1, user)] }), {
           headers: { etag: `"${user}"` },
         });
@@ -370,31 +370,31 @@ describe("the snapshot client", () => {
 
   it("is ready again on going back to a context after another's request failed", async () => {
     const { state, config, context } = start();
-    await context.userKey("ling").build();
+    await context.attributeValue("plan", "free").build();
     state.down = true;
-    await context.userKey("orm").build();
+    await context.attributeValue("plan", "paid").build();
     expect(config.readiness).toBe(Readyness.Stale);
 
     state.down = false;
-    await context.userKey("ling").build();
+    await context.attributeValue("plan", "free").build();
     expect(config.readiness).toBe(Readyness.Ready);
-    expect(context.getString("ling")).toBe("ling");
+    expect(context.getString("ling")).toBe("free");
     expect(state.requests).toEqual([undefined, undefined, undefined]);
   });
 
   it("waits for a context's request when asked again, and repeats one that failed", async () => {
     const { state, context } = start();
-    await context.userKey("ling").build();
-    void context.userKey("orm").build();
+    await context.attributeValue("plan", "free").build();
+    void context.attributeValue("plan", "paid").build();
     await context.build();
-    expect(context.getString("ling")).toBe("orm");
+    expect(context.getString("ling")).toBe("paid");
     expect(state.requests.length).toBe(2);
 
     state.down = true;
-    await context.userKey("fiona").build();
+    await context.attributeValue("plan", "trial").build();
     state.down = false;
     await context.build();
-    expect(context.getString("ling")).toBe("fiona");
+    expect(context.getString("ling")).toBe("trial");
   });
 });
 
@@ -473,13 +473,13 @@ describe("a listener that follows the context", () => {
     const early = follower();
     early.contextChanged.mockRejectedValue(new Error("chago"));
     config.repository().registerRawUpdateFeatureListener(early);
-    const context = await config.context({}).userKey("ling").build();
+    const context = await config.context({}).attributeValue("plan", "free").build();
     await context.build();
-    expect(early.contextChanged.mock.calls).toEqual([["userkey=ling"]]);
+    expect(early.contextChanged.mock.calls).toEqual([["plan=free"]]);
 
     const late = follower();
     config.repository().registerRawUpdateFeatureListener(late);
-    expect(late.contextChanged.mock.calls).toEqual([["userkey=ling"]]);
+    expect(late.contextChanged.mock.calls).toEqual([["plan=free"]]);
   });
 });
 
@@ -573,14 +573,14 @@ describe("once the config is closed, nothing connects", () => {
 
     const config = new EdgeFeatureHubConfig("http://localhost", `default/kwong/${key}`);
     mode === "streaming" ? config.streaming() : config[mode](5000);
-    const context = config.context({}).userKey("ling");
+    const context = config.context({}).attributeValue("plan", "free");
     await context.build();
     await vi.waitFor(() => expect(connections).toBeGreaterThan(0));
 
     config.forceClose();
     connections = 0;
     context.getString("ling");
-    await context.userKey("orm").build();
+    await context.attributeValue("plan", "paid").build();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(connections).toBe(0);
   });

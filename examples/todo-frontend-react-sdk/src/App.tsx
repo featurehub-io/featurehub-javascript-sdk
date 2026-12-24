@@ -85,11 +85,11 @@ function Main() {
 
         <button
           onClick={() => {
-            fhContext.userKey(Math.random().toString());
-            fhContext.build();
+            // the same user, whose attributes change. For another user, change the component's userKey
+            fhContext.attributeValue("visits", count).build();
           }}
         >
-          Change user key
+          Send the count to FeatureHub
         </button>
 
         <p>

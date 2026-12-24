@@ -34,6 +34,8 @@ export interface FeatureHubWebProviderOptions
    *   evaluates the features for the application's one context, and the rollout
    *   strategies never reach the browser. Changing the context fetches the
    *   features again: await `OpenFeature.setContext` before resolving for it.
+   *   It is for one user: another `targetingKey` (signing in or out included)
+   *   is `INVALID_CONTEXT`, and needs a new provider.
    * - **client-evaluated keys** (contain a `*`): every rollout strategy is
    *   delivered to the browser, and evaluated there.
    *
@@ -78,8 +80,10 @@ export class FeatureHubWebProvider
   private context?: ClientContext;
   private currentSignature?: string;
 
-  /** initialisation was given a context FeatureHub cannot represent, so the first valid one starts the provider */
+  /** initialisation was given a context it cannot use, so the first valid one starts the provider */
   private startsWithNextContext = false;
+  /** why the application's context cannot be used, while contextInvalid */
+  private refusal: unknown;
   /** how many context changes have not ended */
   private changesInProgress = 0;
   /**
@@ -116,7 +120,7 @@ export class FeatureHubWebProvider
 
     let signature: string;
     try {
-      signature = contextSignature(context);
+      signature = this.usableSignature(context);
     } catch (e) {
       // before anything connects
       this.startsWithNextContext = true;
@@ -130,6 +134,8 @@ export class FeatureHubWebProvider
     const cfg = this.startConfig();
     await this.within(deadline, this.changeContext(cfg, context));
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
+    // the application has given one it cannot use meanwhile, and OpenFeature would report the provider ready
+    if (this.contextInvalid) throw this.refusal;
   }
 
   override async onClose(): Promise<void> {
@@ -159,7 +165,7 @@ export class FeatureHubWebProvider
 
     let signature: string;
     try {
-      signature = contextSignature(newContext);
+      signature = this.usableSignature(newContext);
     } catch (e) {
       return this.refuseContext(e);
     }
@@ -187,6 +193,7 @@ export class FeatureHubWebProvider
    */
   private async refuseContext(error: unknown): Promise<void> {
     this.contextInvalid = true;
+    this.refusal = error;
     await Promise.resolve();
     if (this.changesInProgress > 0) {
       // OpenFeature only emits its own once no other change is in progress
@@ -329,7 +336,7 @@ export class FeatureHubWebProvider
   ): ResolutionDetails<unknown> {
     if (this.contextInvalid || this.startsWithNextContext) {
       try {
-        contextSignature(context);
+        this.usableSignature(context);
       } catch (e) {
         if (e instanceof InvalidContextError) return invalidContextResolution(defaultValue, e);
         throw e;
@@ -343,7 +350,7 @@ export class FeatureHubWebProvider
     }
 
     const resolution = this.resolveSync(flagKey, kind, defaultValue, logger, () => {
-      this.checkHeld(contextSignature(context));
+      this.checkHeld(this.usableSignature(context));
       return captureFeature(this.sharedContext!.feature(flagKey));
     });
     return !this.stopped && this.heldSignature !== this.activeSignature

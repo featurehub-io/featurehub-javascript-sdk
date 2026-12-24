@@ -66,14 +66,24 @@ export const FeatureHub: Component<Props> = (props): JSX.Element => {
   const userKey = () => props.username ?? props.userKey ?? "";
 
   const [readiness, setReadiness] = createSignal(Readyness.NotReady);
-  const [isReady, setIsReady] = createSignal(false);
+  // the config that has become ready: a new one has its own features to wait for
+  const [readyConfig, setReadyConfig] = createSignal<FeatureHubConfig>();
+
+  // a server-evaluated key's config is for one user, so another user (or signing in or out) needs a new one
+  const configUser = createMemo(() => (props.apiKey?.includes("*") ? "" : userKey()));
+  let own: { config: FeatureHubConfig; user: string } | undefined;
 
   const config = createMemo<FeatureHubConfig>(() => {
     if (useSharedConfiguration) {
       return fh.config;
     }
 
+    const user = configUser();
+    if (own && own.user !== user) {
+      own.config.forceClose();
+    }
     const cfg = EdgeFeatureHubConfig.config(props.url, props.apiKey);
+    own = { config: cfg, user };
     // an interval must be 0 or at least 5 seconds: a prop that is not is logged, and the default used,
     // rather than failing the render
     const interval = props.pollInterval ?? DEFAULT_POLL_INTERVAL;
@@ -105,12 +115,26 @@ export const FeatureHub: Component<Props> = (props): JSX.Element => {
     return cfg;
   });
 
+  const isReady = () => readyConfig() !== undefined && readyConfig() === config();
+
   const client = createMemo(() => {
     if (useSharedConfiguration) {
       return fh.context;
     }
     return config().newContext();
   });
+
+  const build = async (c: ClientContext, uk: string) => {
+    // a shared config's user is the application's to give, and may not be changed with a server-evaluated key
+    if (uk || !useSharedConfiguration || untrack(config).clientEvaluated?.()) {
+      c.userKey(uk);
+    }
+    try {
+      await c.build();
+    } catch (e) {
+      fhLog.error("FeatureHub Solid SDK: the context is not used.", e);
+    }
+  };
 
   // Handle initialization and readiness listener
   createEffect(() => {
@@ -123,7 +147,7 @@ export const FeatureHub: Component<Props> = (props): JSX.Element => {
   createEffect(() => {
     const c = client();
     const uk = userKey();
-    c.userKey(uk).build();
+    void build(c, uk);
   });
 
   // Handle readiness state changes and userKey updates
@@ -152,9 +176,8 @@ export const FeatureHub: Component<Props> = (props): JSX.Element => {
           fhLog.log(
             `FeatureHub Solid SDK: Connection ready! Using context with userKey: ${uk || "anonymous"}`,
           );
-          c.userKey(uk)
-            .build()
-            .then(() => setIsReady(true));
+          const cfg = config();
+          void build(c, uk).then(() => setReadyConfig(cfg));
         }
       }
     }),

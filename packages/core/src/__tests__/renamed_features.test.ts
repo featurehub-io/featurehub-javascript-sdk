@@ -188,33 +188,68 @@ describe("a store's copy from before a rename", () => {
     expect(held(repo)).toEqual({ omu_co: "value-1" });
   });
 
-  it("is used for a new context, rather than the previous user's value", () => {
+  it("is used for a new context, rather than the previous context's value", () => {
     const repo = new ClientFeatureRepository();
-    features(repo, EDGE, f("1", 1, "omu_co", "for ling"));
+    features(repo, EDGE, f("1", 1, "omu_co", "for free"));
     repo.notReady();
-    features(repo, STORE, f("1", 1, "omu", "for orm"));
-    expect(held(repo)).toEqual({ omu: "for orm" });
-    // FeatureHub's set for orm starts the rule again
-    features(repo, EDGE, f("1", 1, "omu_co", "for orm"));
-    features(repo, STORE, f("1", 1, "omu", "for orm"));
-    expect(held(repo)).toEqual({ omu_co: "for orm" });
+    features(repo, STORE, f("1", 1, "omu", "for paid"));
+    expect(held(repo)).toEqual({ omu: "for paid" });
+    // FeatureHub's set for paid starts the rule again
+    features(repo, EDGE, f("1", 1, "omu_co", "for paid"));
+    features(repo, STORE, f("1", 1, "omu", "for paid"));
+    expect(held(repo)).toEqual({ omu_co: "for paid" });
   });
 });
 
 describe("the first full set for a new context", () => {
   it.each([EDGE, STORE])(
-    "from %s replaces the previous user's, whatever the versions",
+    "from %s replaces the previous context's, whatever the versions",
     (source) => {
       const repo = new ClientFeatureRepository();
-      features(repo, EDGE, f("1", 5, "omu_co", "for ling"));
+      features(repo, EDGE, f("1", 5, "omu_co", "for free"));
       repo.notReady();
       // an older copy, from a cache or a store
-      features(repo, source, f("1", 4, "omu_co", "for orm"));
-      expect(held(repo)).toEqual({ omu_co: "for orm" });
+      features(repo, source, f("1", 4, "omu_co", "for paid"));
+      expect(held(repo)).toEqual({ omu_co: "for paid" });
       features(repo, source, f("1", 3, "omu_co", "older"));
-      expect(held(repo)).toEqual({ omu_co: "for orm" });
+      expect(held(repo)).toEqual({ omu_co: "for paid" });
     },
   );
+});
+
+describe("while a new context's full set is awaited", () => {
+  it.each([EDGE, STORE])(
+    "a single feature or delete from %s leaves the held ones alone",
+    (source) => {
+      for (const heldBack of [false, true]) {
+        const repo = new ClientFeatureRepository();
+        features(repo, EDGE, f("1", 1, "omu_co", "for free"), f("2", 1, "tofu", "for free"));
+        const calls = listening(repo, "omu_co", "tofu");
+        repo.catchAndReleaseMode = heldBack;
+        repo.notReady();
+
+        single(repo, source, f("1", 2, "omu_co", "for paid"));
+        repo.notify(SSEResultState.DeleteFeature, { id: "2", key: "tofu", version: 0 }, source);
+        // the source stops for good: these go on being served, for the plan free
+        repo.notify(SSEResultState.Failure, null, EDGE);
+        expect(held(repo)).toEqual({ omu_co: "for free", tofu: "for free" });
+        expect(calls).toEqual([]);
+
+        features(repo, EDGE, f("1", 2, "omu_co", "for paid"));
+        single(repo, EDGE, f("1", 3, "omu_co", "newer"));
+        void repo.release();
+        expect(held(repo)).toEqual({ omu_co: "newer" });
+      }
+    },
+  );
+});
+
+it("an empty full set is an answer too: a single feature for the next context does not join it", () => {
+  const repo = new ClientFeatureRepository();
+  features(repo, EDGE);
+  repo.notReady();
+  single(repo, EDGE, f("1", 1, "omu_co", "for paid"));
+  expect(held(repo)).toEqual({});
 });
 
 describe("a change with nothing else different", () => {

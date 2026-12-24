@@ -112,7 +112,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
   // the id of the last event received, sent as Last-Event-ID when we reconnect (for this context only)
   private _lastEventId: string | undefined;
-  // an event's features could not be read, so no id is kept until a full set makes up for them
+  // an event's features could not be read, or the context has changed: no id is kept until a full set arrives
   private _needsFullSet = false;
   private _byeReceived = false;
   // an event before the short-connection threshold earns a reset of the failures, made once it passes
@@ -534,7 +534,8 @@ export class FeatureHubEventSourceClient implements EdgeService {
     this._contextSha = sha;
     // the last event id belongs to the old context: sending it would get us nothing for the new one
     this._lastEventId = undefined;
-    this._needsFullSet = false;
+    // nor is the id of an update before the new one's full set of any use, as the update is not applied
+    this._needsFullSet = true;
     this._contextChanging = false;
 
     this.init();

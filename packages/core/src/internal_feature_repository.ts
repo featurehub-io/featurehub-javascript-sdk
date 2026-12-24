@@ -30,7 +30,7 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
    * For your own edge service, when it is sent the context (a server-evaluated key): take one receiver for each
    * request or connection as you start it, with the header contextChange was given, and notify through it. An answer
    * for a previous context, features and failure alike, is then ignored. Given to notify directly it would be taken for
-   * the current context's, which could give one user's values to another.
+   * the current context's, which could bring back values from before the change.
    */
   receiverForContext?(header: string): ContextReceiver;
 

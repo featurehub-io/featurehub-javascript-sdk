@@ -475,8 +475,9 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 > the person using a browser or a mobile app. Never, ever use a server evaluated key with more than one user: a server that
 > handles requests for many users needs a client evaluated key, with a context for each request.
 >
-> If you do use one with multiple users, _which you should never, ever do_, the SDK returns the previous user's values until the
-> new user's arrive (its readiness is `Stale` meanwhile), and keeps returning them if the request for the new ones fails.
+> The SDK enforces this. The first `build()` says who the user is, and having no user key is being anonymous. After that,
+> `build()` with another user key is rejected with `UserChangedError`: nothing is requested, and the context goes back to
+> what it was. Signing in and signing out are a change of user too. For another user, close the config and create a new one.
 >
 > When your one user's attributes change, their own previous values are returned in the same way until the new ones arrive.
 > With an OpenFeature provider, change the context through OpenFeature only, never on the provider's config yourself.
@@ -1124,8 +1125,8 @@ fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
 ```
 
 Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
-context. With a server-evaluated key it takes a late answer to be for the current context, so one context could be given
-another's values.
+context. With a server-evaluated key it takes a late answer to be for the current context, which could bring back your user's
+values from before the change.
 
 ### Overriding Client creation
 

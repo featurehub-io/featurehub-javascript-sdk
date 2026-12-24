@@ -265,11 +265,11 @@ describe("the snapshot client", () => {
     const config = make({ url: base, intervalMs: 0 });
     const ctx = config.newContext();
 
-    await ctx.userKey("orm").build();
-    await ctx.userKey("ling").build();
+    await ctx.attributeValue("plan", "paid").build();
+    await ctx.attributeValue("plan", "free").build();
 
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.url).toBe("/features?userkey=ling");
+    expect(requests[1]!.url).toBe("/features?plan=free");
     expect(requests[1]!.headers["if-none-match"]).toBeUndefined();
   });
 
@@ -277,22 +277,22 @@ describe("the snapshot client", () => {
   it("does not load a response that arrives after the context changed", async () => {
     let release: (() => void) | undefined;
     respond = (req, res) => {
-      if (req.url === "/features?userkey=orm") {
-        release = () => ok(res, [feature("colour", 1, "orm-colour")]);
+      if (req.url === "/features?plan=paid") {
+        release = () => ok(res, [feature("colour", 1, "paid-colour")]);
       } else {
-        ok(res, [feature("colour", 2, "ling-colour")]);
+        ok(res, [feature("colour", 2, "free-colour")]);
       }
     };
     const config = make({ url: base, intervalMs: 0 });
     const ctx = config.newContext();
 
-    const forOrm = ctx.userKey("orm").build();
+    const forPaid = ctx.attributeValue("plan", "paid").build();
     await until(() => release !== undefined);
-    const forLing = ctx.userKey("ling").build();
+    const forFree = ctx.attributeValue("plan", "free").build();
     release!();
-    await Promise.all([forOrm, forLing]);
+    await Promise.all([forPaid, forFree]);
 
-    expect(ctx.getString("colour")).toBe("ling-colour");
+    expect(ctx.getString("colour")).toBe("free-colour");
   });
 
   it("makes one request at a time, and keeps one poll timer, when context changes wait on a request", async () => {
@@ -320,10 +320,10 @@ describe("the snapshot client", () => {
     try {
       const first = service.poll();
       await until(() => release !== undefined);
-      const forOrm = service.contextChange("", { userkey: "orm" });
-      const forLing = service.contextChange("", { userkey: "ling" });
+      const forPaid = service.contextChange("", { plan: "paid" });
+      const forFree = service.contextChange("", { plan: "free" });
       release!();
-      await Promise.all([first, forOrm, forLing]);
+      await Promise.all([first, forPaid, forFree]);
 
       expect(mostInFlight).toBe(1);
 

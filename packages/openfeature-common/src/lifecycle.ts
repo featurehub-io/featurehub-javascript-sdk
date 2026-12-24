@@ -24,8 +24,10 @@ import {
 } from "featurehub-javascript-core-sdk";
 
 import {
+  AnotherUserError,
   ContextNotReadyError,
   contextSignature,
+  contextUser,
   InvalidContextError,
   isClientEvaluatedKey,
   toContextRecord,
@@ -180,6 +182,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   protected activeSignature: string | undefined;
   /** the context whose features are held; not the active one while a context change is in progress */
   protected heldSignature: string | undefined;
+  /** Server-evaluated keys: the one user the provider is for, once a context has said who it is */
+  private user: { key: string | undefined } | undefined;
   /** when the active context became active */
   protected contextChangedAt = 0;
   /** the active context's features did not arrive in time, and OpenFeature has been told that the change is over */
@@ -297,6 +301,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       },
       deleteFeature: (feature) => {
         // the feature with that id: another may have been made with the key since
+        if (this.awaitsContext()) return;
         const deleted = feature && deletedFeature(this.seenFeatures, feature);
         if (deleted) {
           this.seenFeatures.delete(deleted.key);
@@ -357,6 +362,27 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       // after the SDK's own READY, which it emits once initialize has resolved
       setTimeout(() => this.emitStale(), 0);
     }
+  }
+
+  /**
+   * The signature of a context the provider can use. With a server-evaluated key the first says who the user is.
+   * @throws InvalidContextError if FeatureHub cannot represent it, or it is another user's
+   */
+  protected usableSignature(context: EvaluationContext | undefined): string {
+    const signature = contextSignature(context);
+    if (!this.clientEval) {
+      const key = contextUser(context);
+      this.user ??= { key };
+      if (this.user.key !== key) throw new AnotherUserError();
+    }
+    return signature;
+  }
+
+  /** the context it started with had no user, which is not to say an anonymous one: the next says who it is */
+  protected noUserYet(): void {
+    this.user = undefined;
+    // optional, for configs from SDK versions without it
+    (this.sharedContext as { noUserYet?: () => void } | undefined)?.noUserYet?.();
   }
 
   /**
@@ -491,6 +517,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.sharedContext = undefined;
     this.activeSignature = undefined;
     this.heldSignature = undefined;
+    this.user = undefined;
     this.contextTimedOut = false;
     this.contextInvalid = false;
     this.sourceAnswered = false;
@@ -642,6 +669,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     fullSet: boolean,
     source = "",
   ): string[] {
+    if (!fullSet && this.awaitsContext()) return [];
+
     const baseline = !this.seenPayload;
     const fromStore = isStoreSource(source);
     // another context's values are expected to differ, and the context change itself tells the application
@@ -680,6 +709,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       }
     }
     return changed;
+  }
+
+  /** the features held are the previous context's, which a single update does not change */
+  private awaitsContext(): boolean {
+    return this.heldSignature !== undefined && this.heldSignature !== this.activeSignature;
   }
 
   private emitChanged(keys: string[]): void {

@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.15.0, feature store 1.6.0, rollout strategies 2.1.3 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.16.0, feature store 1.6.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -24,6 +24,7 @@ Follows FeatureHub protocol 1.15.0, feature store 1.6.0, rollout strategies 2.1.
 - When the context changes quickly, streaming and polling no longer send one context's header with another's `contextSha`. A CDN could then have kept one user's features under another's address.
 - Whatever a request or stream for a previous context is answered with is ignored. A 4xx stopped the SDK for good, though the current context's request was accepted.
 - The first features to arrive for a new context replace the previous one's whatever their versions. An older version was rejected, which left the previous context's value.
+- While a new context's features are awaited, a single update or delete no longer changes the previous context's, which are still being served, and a stream lost before they arrive starts afresh rather than after that update.
 - `InternalFeatureRepository.receiverForContext` lets your own edge service say which context its features are for. See "Supplying your own edge service" in the README.
 
 **Features**

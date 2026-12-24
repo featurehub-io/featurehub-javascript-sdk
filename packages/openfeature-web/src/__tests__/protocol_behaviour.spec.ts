@@ -13,6 +13,7 @@ import {
   type FeatureValueInterceptor,
   FeatureValueType,
   type InternalFeatureRepository,
+  Readyness,
   SSEResultState,
 } from "featurehub-javascript-client-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -266,7 +267,7 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
 
     async contextChange(header: string): Promise<void> {
       this.headers.push(header);
-      if (header === "userkey=lingling") this.answer("always wonder");
+      if (header === "plan=free") this.answer("always wonder");
     }
     answer(value: string) {
       this.repo.notify(SSEResultState.Features, [feature(value)], "test");
@@ -285,7 +286,7 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
     const events: string[] = [];
     client.addHandler(ClientProviderEvents.Reconciling, () => events.push("RECONCILING"));
 
-    await OpenFeature.setContext(domain, { targetingKey: "lingling" });
+    await OpenFeature.setContext(domain, { plan: "free" });
     await OpenFeature.setProviderAndWait(
       domain,
       new FeatureHubWebProvider({
@@ -307,7 +308,7 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
       events,
       edge: edge!,
       repo: repo!,
-      setContext: (targetingKey: string) => OpenFeature.setContext(domain, { targetingKey }),
+      setContext: (plan: string) => OpenFeature.setContext(domain, { plan }),
       read: () => client.getStringDetails("kwong_pastry", "chago"),
     };
   }
@@ -322,29 +323,29 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
 
     expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
     t.read();
-    await t.setContext("lingling");
+    await t.setContext("free");
 
-    expect(t.edge.headers).toEqual(["userkey=lingling"]);
+    expect(t.edge.headers).toEqual(["plan=free"]);
     expect(t.events).toEqual([]);
   });
 
   it("reconciles a context change: the previous values are STALE until the new features arrive", async () => {
     const t = await start();
 
-    const changed = t.setContext("orm");
+    const changed = t.setContext("paid");
     expect(t.events).toEqual(["RECONCILING"]);
     expect(t.read()).toMatchObject({ value: "always wonder", reason: "STALE" });
 
     t.edge.answer("keep silent");
     await changed;
     expect(t.read()).toMatchObject({ value: "keep silent", reason: "STATIC" });
-    expect(t.edge.headers).toEqual(["userkey=lingling", "userkey=orm"]);
+    expect(t.edge.headers).toEqual(["plan=free", "plan=paid"]);
   });
 
   it("is not ready once waitForReadyMs has passed, until the features arrive", async () => {
     const t = await start(100);
 
-    await t.setContext("orm");
+    await t.setContext("paid");
     await tick();
     expect(t.read()).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
 
@@ -356,18 +357,18 @@ describe("FeatureHubWebProvider with a server-evaluated key", () => {
     const t = await start();
     t.repo.notify(SSEResultState.Failure, null, "test");
 
-    await t.setContext("orm");
+    await t.setContext("paid");
     expect(t.read()).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
-    await t.setContext("lingling");
+    await t.setContext("free");
     expect(t.read()).toMatchObject({ value: "always wonder", reason: "STATIC" });
-    expect(t.edge.headers).toEqual(["userkey=lingling"]);
+    expect(t.edge.headers).toEqual(["plan=free"]);
     expect(t.events).toEqual([]);
   });
 });
 
 // featurehub-protocol.yaml providers.context_change: invalid_context, same_context_again
 describe("a server-evaluated key's difficult context changes", () => {
-  const INVALID = { targetingKey: "chago", shop: { name: "omu&co" } as never };
+  const INVALID = { targetingKey: "ling", shop: { name: "omu&co" } as never };
   let headers: string[];
   let repo: InternalFeatureRepository;
   let events: string[];
@@ -378,7 +379,9 @@ describe("a server-evaluated key's difficult context changes", () => {
 
   const answer = (value: string) => repo.notify(SSEResultState.Features, [feature(value)], "test");
   const reject = () => repo.notify(SSEResultState.Failure, null, "test");
-  const setContext = (targetingKey: string) => OpenFeature.setContext(domain, { targetingKey });
+  // one user, whose plan changes: a server-evaluated key is never for two
+  const setContext = (plan: string) =>
+    OpenFeature.setContext(domain, { targetingKey: "ling", plan });
   const read = () => client.getStringDetails("kwong_pastry", "tofu");
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -402,7 +405,7 @@ describe("a server-evaluated key's difficult context changes", () => {
               contextChange: async (header) => {
                 headers.push(header);
                 if (headers.length > 1) return;
-                if (first === "features") answer("for ling");
+                if (first === "features") answer("for free");
                 if (first === "reject") reject();
               },
               clientEvaluated: () => false,
@@ -422,7 +425,7 @@ describe("a server-evaluated key's difficult context changes", () => {
     headers = [];
     events = [];
     first = "features";
-    await setContext("ling");
+    await setContext("free");
   });
 
   afterEach(async () => {
@@ -436,25 +439,25 @@ describe("a server-evaluated key's difficult context changes", () => {
       await start(then === "arrive" ? 1000 : 80);
       events = [];
 
-      void setContext("orm");
+      void setContext("paid");
       await wait(5);
       await OpenFeature.setContext(domain, INVALID);
       expect(client.providerStatus).toBe(ProviderStatus.ERROR);
       expect(events).toEqual(["ERROR"]);
       expect(read()).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
 
-      if (then === "arrive") answer("for orm");
+      if (then === "arrive") answer("for paid");
       await wait(150);
       expect(events).toEqual(["ERROR"]);
       expect(client.providerStatus).toBe(ProviderStatus.ERROR);
 
-      const again = setContext("orm");
-      if (then !== "arrive") answer("for orm");
+      const again = setContext("paid");
+      if (then !== "arrive") answer("for paid");
       await again;
       await wait(5);
       expect(events).toEqual(["ERROR", "CONTEXT_CHANGED"]);
       expect(client.providerStatus).toBe(ProviderStatus.READY);
-      expect(read()).toMatchObject({ value: "for orm", reason: "STATIC" });
+      expect(read()).toMatchObject({ value: "for paid", reason: "STATIC" });
     },
   );
 
@@ -463,11 +466,11 @@ describe("a server-evaluated key's difficult context changes", () => {
     events = [];
     await OpenFeature.setContext(domain, INVALID);
     expect(client.providerStatus).toBe(ProviderStatus.ERROR);
-    await setContext("ling");
+    await setContext("free");
     expect(events).toEqual(["ERROR", "CONTEXT_CHANGED"]);
     expect(client.providerStatus).toBe(ProviderStatus.READY);
-    expect(read()).toMatchObject({ value: "for ling" });
-    expect(headers).toEqual(["userkey=ling"]);
+    expect(read()).toMatchObject({ value: "for free" });
+    expect(headers).toEqual(["plan=free,userkey=ling"]);
   });
 
   it("a connection that stops during an invalid context is STALE once a valid one ends it", async () => {
@@ -477,10 +480,10 @@ describe("a server-evaluated key's difficult context changes", () => {
     reject();
     await wait(5);
     expect(events).toEqual(["ERROR"]);
-    await setContext("ling");
+    await setContext("free");
     await wait(5);
     expect(client.providerStatus).toBe(ProviderStatus.STALE);
-    expect(read()).toMatchObject({ value: "for ling" });
+    expect(read()).toMatchObject({ value: "for free" });
   });
 
   it("an invalid context to start with makes no request, and the next valid one starts it", async () => {
@@ -490,18 +493,83 @@ describe("a server-evaluated key's difficult context changes", () => {
     expect(client.providerStatus).toBe(ProviderStatus.ERROR);
     expect(read().errorCode).toBe(ErrorCode.INVALID_CONTEXT);
 
-    await setContext("ling");
+    await setContext("free");
     expect(client.providerStatus).toBe(ProviderStatus.READY);
-    expect(read()).toMatchObject({ value: "for ling" });
+    expect(read()).toMatchObject({ value: "for free" });
   });
 
   it("a rejection of the valid context that starts it is fatal", async () => {
     first = "reject";
     await OpenFeature.setContext(domain, INVALID);
     await expect(start()).rejects.toThrow();
-    await setContext("ling");
+    await setContext("free");
     await wait(5);
     expect(client.providerStatus).toBe(ProviderStatus.FATAL);
+  });
+
+  it("a single feature for the awaited context is not mixed with the values from before", async () => {
+    await start();
+    const changed: unknown[] = [];
+    client.addHandler(ProviderEvents.ConfigurationChanged, (e) => changed.push(e?.flagsChanged));
+
+    const paid = setContext("paid");
+    repo.notify(SSEResultState.Feature, { ...feature("for paid"), version: 2 }, "test");
+    await wait(5);
+    expect(read()).toMatchObject({ value: "for free", reason: "STALE" });
+    expect(changed).toEqual([]);
+
+    reject();
+    await paid;
+    await setContext("free");
+    expect(read()).toMatchObject({ value: "for free" });
+  });
+
+  // featurehub-protocol.yaml single_context.one_user
+  it.each([
+    ["another user", { targetingKey: "orm", plan: "free" }],
+    ["a sign-out", { plan: "free" }],
+  ])("refuses %s until the user's own context is given again", async (_, other) => {
+    await start();
+    events = [];
+    await OpenFeature.setContext(domain, other);
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+    expect(events).toEqual(["ERROR"]);
+    expect(read()).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(read().errorMessage).toMatch(/create a new one/);
+    expect(read().errorMessage).not.toMatch(/ling|orm/);
+    expect(headers).toEqual(["plan=free,userkey=ling"]);
+    expect(repo.readyness).toBe(Readyness.Ready);
+
+    await setContext("free");
+    expect(client.providerStatus).toBe(ProviderStatus.READY);
+    expect(read()).toMatchObject({ value: "for free" });
+    expect(headers).toHaveLength(1);
+  });
+
+  it("refuses a sign-in", async () => {
+    await OpenFeature.setContext(domain, { plan: "free" });
+    await start();
+    await setContext("free");
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+    expect(read().errorCode).toBe(ErrorCode.INVALID_CONTEXT);
+    expect(headers).toEqual(["plan=free"]);
+  });
+
+  it("refuses another user given while it is still initialising", async () => {
+    first = "nothing";
+    const started = start().catch(() => {});
+    await wait(5);
+    await OpenFeature.setContext(domain, { targetingKey: "orm" });
+    answer("for free");
+    await started;
+    await wait(5);
+    expect(read()).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+    expect(headers).toEqual(["plan=free,userkey=ling"]);
+
+    await setContext("free");
+    expect(client.providerStatus).toBe(ProviderStatus.READY);
+    expect(read()).toMatchObject({ value: "for free" });
   });
 
   it("the same change again waits for what is left of the first wait, then a full one", async () => {
@@ -510,17 +578,17 @@ describe("a server-evaluated key's difficult context changes", () => {
     const ended: number[] = [];
     const end = () => ended.push(Date.now() - began);
 
-    const one = setContext("orm").then(end);
+    const one = setContext("paid").then(end);
     await wait(300);
-    await Promise.all([one, setContext("orm").then(end)]);
-    expect(headers).toEqual(["userkey=ling", "userkey=orm"]);
+    await Promise.all([one, setContext("paid").then(end)]);
+    expect(headers).toEqual(["plan=free,userkey=ling", "plan=paid,userkey=ling"]);
     ended.forEach((ms) => {
       expect(ms).toBeGreaterThanOrEqual(590);
       expect(ms).toBeLessThan(850);
     });
 
     const third = Date.now();
-    await setContext("orm");
+    await setContext("paid");
     expect(Date.now() - third).toBeGreaterThanOrEqual(590);
   });
 });
@@ -562,7 +630,7 @@ describe("a context change whose features arrive late", () => {
     client.addHandler(ProviderEvents.ConfigurationChanged, (e) => changed.push(e?.flagsChanged));
     await OpenFeature.setProviderAndWait(domain, provider);
 
-    await OpenFeature.setContext(domain, { targetingKey: "orm" });
+    await OpenFeature.setContext(domain, { plan: "paid" });
     expect(client.getStringDetails("kwong_pastry", "chago").errorCode).toBe(
       ErrorCode.PROVIDER_NOT_READY,
     );

@@ -39,7 +39,14 @@ const enabled = client.getBooleanValue("checkout-v2", false);
 
 ## API keys
 
-- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. **A server-evaluated key is for one user, one provider and one context: never, ever use it with more than one user.** If another person signs in, close the provider and create a new one. When your one user's attributes change, changing the context fetches the features again, and OpenFeature reports `RECONCILING` meanwhile, so await the change before reading features for it:
+- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. **A server-evaluated key is for one user, one provider and one context: never, ever use it with more than one user.** The context the provider starts with says who the user is, so set it first. A context with no `targetingKey` is an anonymous user. After that, a context with another `targetingKey` is refused, and so is signing in or out: nothing is fetched, and the provider is in `ERROR` with `INVALID_CONTEXT` until the user's own context is set again. For another user, close the provider and create a new one:
+
+  ```ts
+  await OpenFeature.setContext({ targetingKey: "user-456" });
+  await OpenFeature.setProviderAndWait(new FeatureHubWebProvider({ host, apiKey })); // closes the old one
+  ```
+
+  When your one user's attributes change, changing the context fetches the features again, and OpenFeature reports `RECONCILING` meanwhile, so await the change before reading features for it:
 
   ```ts
   await OpenFeature.setContext({ targetingKey: "user-123", plan: "free" });

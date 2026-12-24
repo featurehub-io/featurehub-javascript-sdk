@@ -258,6 +258,18 @@
       "shows": "and {2} after it is a repeat, not a code point"
     },
     {
+      "pattern": "^[\\u{2}]$",
+      "supplied": "2",
+      "result": true,
+      "shows": "in a character class it is the letters: u, {, 2 and }"
+    },
+    {
+      "pattern": "^\\\\u{2}$",
+      "supplied": "\\uu",
+      "result": true,
+      "shows": "after an escaped backslash, u is only a letter"
+    },
+    {
       "pattern": "^\\u0041$",
       "supplied": "A",
       "result": true

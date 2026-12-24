@@ -163,7 +163,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
         case SSEResultState.Bye: // do nothing, we expect a reconnection shortly
           break;
         case SSEResultState.DeleteFeature:
-          this.deleteFeature(data as FeatureState);
+          if (!this._holdsPreviousContext()) this.deleteFeature(data as FeatureState);
           this._rawUpdateListeners
             .values()
             .forEach(
@@ -184,7 +184,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             }
 
             const origin = this._origin(source, false);
-            if (this._catches(source)) {
+            if (this._holdsPreviousContext()) {
+              // not for those held: the new context's full set has it
+            } else if (this._catches(source)) {
               this._holdBack([fs], origin);
             } else if (this._apply([fs], origin)) {
               this.triggerNewStateAvailable();
@@ -254,6 +256,14 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
           break;
       }
     }
+  }
+
+  /**
+   * The new context's full set is still to come, so what is held is the previous one's. It goes on being served to that
+   * one, and a single update would put the new context's value among it.
+   */
+  private _holdsPreviousContext(): boolean {
+    return this._contextChanging && this.hasReceivedInitialState;
   }
 
   private _origin(source: string, fullSet: boolean): FeatureUpdateOrigin {
