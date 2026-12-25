@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.23.0, feature store 1.12.0, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
+Follows FeatureHub protocol 1.24.0, feature store 1.13.0, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -46,6 +46,7 @@ Follows FeatureHub protocol 1.23.0, feature store 1.12.0, rollout strategies 2.1
 - With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once, and `initialize` fails at once if its only request does. A context change in the web provider ends then too, and setting the context again makes a new request.
 - In the web provider, a flag read in the same millisecond that a context change timed out no longer has the earlier context's value.
 - With a server-evaluated key, the OpenFeature providers' first request has the user's context. They made one without it first, and waited for its answer, or opened a stream only to close it.
+- After `closeEdge()`, once a new connection has been made, whatever the old one is still answered with is ignored. Its features could replace the new one's, and a rejection stopped the new one for good. A custom edge service can be told with the optional `replaced()`.
 - `build()` returns at once if its stream is closed. It waited for 10 seconds.
 - The Node SDK can be loaded with an invalid `FEATUREHUB_CONNECT_TYPE` or `FEATUREHUB_CONNECT_INTERVAL`, which a read-only config does not use. Creating any other config with one is an error.
 - An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.
@@ -78,7 +79,7 @@ Follows FeatureHub protocol 1.23.0, feature store 1.12.0, rollout strategies 2.1
 - A feature that could not be written, but that another process stored, is removed once FeatureHub has deleted it. It came back at the next refresh.
 - An out-of-date full set no longer leaves Redis with an older version of a feature than the application has, after a newer one could not be written, or came before the first full set.
 - If Redis is emptied, the store writes back what it last held, not features that another process had since deleted.
-- If Redis cannot be read when the store starts, the first read that succeeds writes what FeatureHub has sent, and removes the features it no longer has. An empty Redis stayed empty until FeatureHub's next update.
+- If Redis cannot be read when the store starts, the first read that succeeds writes what FeatureHub has sent, and removes the features it no longer has. An empty Redis stayed empty until FeatureHub's next update. If that write fails, each refresh tries it again; the application was given Redis's older features instead.
 - With a read-only config, Redis's features always win over another store's.
 - It refuses a config with several API keys, as they are different environments.
 - `refreshTimeout` must be more than 0, and `retryUpdateCount: 0` means a single attempt. It used to stop the store loading and disconnecting.

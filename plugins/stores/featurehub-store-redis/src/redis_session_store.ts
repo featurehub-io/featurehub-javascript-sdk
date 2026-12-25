@@ -119,6 +119,11 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private _lastSha: string | undefined;
   // the features last read from Redis or written there: what the features missing from a full set are judged against
   private _lastFeatures: FeatureState[] | undefined;
+  /**
+   * Once what FeatureHub sent before the first read has been written, or a read has shown that there was none: until
+   * then every operation tries that write first.
+   */
+  private _firstWriteDone = false;
   private _active = false;
   private _closed = false;
   private _init: Promise<void> | undefined;
@@ -348,11 +353,11 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   /**
    * If Redis could not be read when the store was attached, the first operation that can does what attaching would have:
-   * writes what FeatureHub has sent, without the stored features its full set leaves out
-   * (feature-store.yaml redis_store.attach.on_error).
+   * writes what FeatureHub has sent, without the stored features its full set leaves out. If that write is given up, the
+   * next operation, a refresh included, tries it again (feature-store.yaml redis_store.attach.on_error).
    */
   private async _attachLate(): Promise<void> {
-    if (this._lastFeatures === undefined && this._known) {
+    if (!this._firstWriteDone && this._known) {
       await this._handleProcessUpdates(this._known);
     }
   }
@@ -396,7 +401,14 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── startup load and periodic refresh ───────────────────────────────────
 
   private async _refreshFromRedis(): Promise<void> {
-    if (this._pending === 0) await this._attachLate();
+    if (this._pending === 0) {
+      try {
+        await this._attachLate();
+      } finally {
+        // only of use to an update's write: this one knows what to remove each time
+        this._removing = [];
+      }
+    }
     const currentSha = await this._client.get(this._shaKey());
     // a refresh only reads. If Redis has lost the features, FeatureHub's next update writes them: written from
     // here, a process that had been disconnected could bring back features deleted meanwhile
@@ -420,6 +432,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
         this._asSent(this._withoutUnremoved(features)),
         new Set(),
       );
+      this._firstWriteDone = true;
       this._repository?.notify(SSEResultState.Features, this._known, REDIS_STORE_SOURCE);
       // not if they could not be read, as they may be repaired with the same sha
       this._lastSha = currentSha;
@@ -496,6 +509,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       new Set(this._missingFrom(features).map((f) => f.id)),
       received,
     );
+    this._firstWriteDone = true;
   }
 
   /**

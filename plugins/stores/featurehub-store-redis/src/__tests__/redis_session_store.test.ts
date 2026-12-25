@@ -1610,6 +1610,49 @@ describe("RedisSessionStore", () => {
       expect(repo.feature("orm").exists).toBe(false);
       store.close();
     });
+
+    it.each([
+      ["what FeatureHub sent while Redis could not be read", startWithoutRedis],
+      [
+        "what FeatureHub sent while the store connected",
+        async () => {
+          const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+          redis.watchFailTimes = 2;
+          const initialised = store.init();
+          repo.notify(SSEResultState.Features, [ling], "streaming-service");
+          await initialised;
+          return store;
+        },
+      ],
+    ])("tries the write of %s again at each refresh, until it succeeds", async (_name, start) => {
+      seedRedis(redis, [{ ...ling, version: 0 }, orm]);
+      const store = await start();
+      for (let refresh = 0; refresh < 2; refresh++) {
+        redis.watchFailTimes = 2;
+        redis.emit("ready");
+        await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0)); // it was given up
+        await flushAsync();
+        expect(stored()).toEqual(["ling", "orm"]);
+        expect(repo.feature("orm").exists).toBe(false);
+        expect(repo.feature("ling").version).toBe(1);
+      }
+
+      // another process adds one meanwhile, which is not FeatureHub's to have removed
+      const tofu = feat({ id: "tofu", key: "tofu" });
+      seedRedis(redis, [{ ...ling, version: 0 }, orm, tofu]);
+      redis.emit("ready");
+      await vi.waitFor(() => expect(stored()).toEqual(["ling", "tofu"]));
+      await flushAsync();
+      expect(repo.feature("orm").exists).toBe(false);
+      expect(repo.feature("tofu").exists).toBe(true);
+
+      // and only until then: a refresh only reads
+      redis.store.clear();
+      redis.emit("ready");
+      await flushAsync();
+      expect(redis.store.size).toBe(0);
+      store.close();
+    });
   });
 
   it("sorts ids by code unit for the sha", async () => {

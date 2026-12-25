@@ -22,5 +22,12 @@ export interface EdgeService {
 
   close(): void;
 
+  /**
+   * It was closed, and its config has made another connection in its place: nothing it still brings may be used, a
+   * rejection included (featurehub-protocol.yaml transport.one_connection). Only needed by an edge service that uses
+   * the answer to a request made before it was closed.
+   */
+  replaced?(): void;
+
   poll(fromUsage?: boolean): Promise<void>;
 }

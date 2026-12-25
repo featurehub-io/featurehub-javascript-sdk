@@ -9,9 +9,9 @@ import {
 import { unlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LocalYamlFeatureStore } from "../index";
+import { LocalYamlFeatureStore, LocalYamlValueInterceptor } from "../index";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -459,4 +459,22 @@ describe("LocalYamlFeatureStore", () => {
       expect(findFeature(features, "json-flag").type).toBe(FeatureValueType.Json);
     });
   });
+});
+
+// featurehub-protocol.yaml featurehub_edge.request_url.in_logs: a parser's message can quote the file
+it("logs nothing of a file that cannot be read", () => {
+  const file = join(tmpdir(), `kwong-${process.pid}.yaml`);
+  writeFileSync(file, "flagValues:\n  chago: *always-wonder\n");
+  const lines: unknown[] = [];
+  const spies = (["log", "warn", "error", "trace", "info", "debug"] as const).map((level) =>
+    vi.spyOn(console, level).mockImplementation((...args) => void lines.push(...args)),
+  );
+  try {
+    new LocalYamlFeatureStore(makeConfig().config, file);
+    new LocalYamlValueInterceptor(file).close();
+  } finally {
+    spies.forEach((s) => s.mockRestore());
+    unlinkSync(file);
+  }
+  expect(lines.map(String).join("\n")).not.toMatch(/always-wonder|chago/);
 });

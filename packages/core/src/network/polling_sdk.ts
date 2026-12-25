@@ -500,6 +500,8 @@ export class FeatureHubPollingClient implements EdgeService {
   private _awaitingRetry: { resolve: () => void; reject: RejectLikeFunction } | undefined;
   private _whenPollingCacheExpires: number;
   private _closed = false;
+  // closed, and there is another connection in its place
+  private _replaced = false;
 
   public static pollingClientProvider: PollingClientProvider;
 
@@ -542,6 +544,7 @@ export class FeatureHubPollingClient implements EdgeService {
         this._frequency,
         // one that was closed with a request in flight: it is still used, until the context changes
         (e, source) => {
+          if (this._replaced) return;
           if (this._pollingService === service || this._closedAtChange === this._contextChanges) {
             this.response(e, source);
           }
@@ -613,7 +616,7 @@ export class FeatureHubPollingClient implements EdgeService {
 
     // another change makes a request of its own, and nothing this one brings counts
     const change = this._contextChanges;
-    const superseded = () => change !== this._contextChanges;
+    const superseded = () => this._replaced || change !== this._contextChanges;
     const service = FeatureHubPollingClient.pollingClientProvider(
       this._options,
       this._url,
@@ -661,6 +664,10 @@ export class FeatureHubPollingClient implements EdgeService {
 
   public close(): void {
     this.stop();
+  }
+
+  public replaced(): void {
+    this._replaced = true;
   }
 
   private stop() {
@@ -786,8 +793,11 @@ export class FeatureHubPollingClient implements EdgeService {
       .catch((failure) => {
         fhLog.trace("poll failed", failure);
         const status = pollingFailureStatus(failure);
-        if (service !== this._pollingService && change !== this._contextChanges) {
-          // closed with the request in flight, and the context has changed since
+        if (
+          this._replaced ||
+          (service !== this._pollingService && change !== this._contextChanges)
+        ) {
+          // closed with the request in flight, and replaced, or the context has changed, since
           resolve();
           return;
         }

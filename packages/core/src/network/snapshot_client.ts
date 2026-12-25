@@ -119,6 +119,8 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   private _contextHeld = false;
   private _dead = false;
   private _closed = false;
+  // closed, and there is another connection in its place
+  private _replaced = false;
   private _nextAllowed = 0;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _inFlight: Promise<void> | undefined;
@@ -188,6 +190,10 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     this.cancelTimer();
   }
 
+  replaced(): void {
+    this._replaced = true;
+  }
+
   private cancelTimer() {
     if (this._timer !== undefined) {
       clearTimeout(this._timer);
@@ -253,7 +259,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     const url = this._requestUrl;
     const change = this._contextChanges;
     // whatever it was answered with, a rejection included, was for an earlier context
-    const superseded = () => change !== this._contextChanges;
+    const superseded = () => this._replaced || change !== this._contextChanges;
     const started = Date.now();
     const controller = new AbortController();
     const timeout = this._requestTimeoutMs

@@ -100,6 +100,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   // the edge service provider was given to us
   private _ownEdgeService = false;
   private _edgeServices: Array<EdgeService> = [];
+  // closed, and to be told once there is another in their place
+  private _closedEdgeServices: Array<EdgeService> = [];
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -401,6 +403,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
     this._initialized = true;
 
+    this._closedEdgeServices.forEach((closed) => closed.replaced?.());
+    this._closedEdgeServices = [];
     this._edgeServices.push(es);
     return es;
   }
@@ -443,6 +447,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     edges.forEach((es) => {
       es.close();
     });
+    this._closedEdgeServices.push(...edges);
   }
 
   forceClose(): void {

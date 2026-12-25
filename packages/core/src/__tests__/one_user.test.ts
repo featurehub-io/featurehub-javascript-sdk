@@ -57,6 +57,8 @@ describe("a config with a server-evaluated key is for one user", () => {
     ["a sign-in", undefined, (c) => c.userKey("ling")],
     ["a sign-out", "ling", (c) => c.userKey(undefined)],
     ["a sign-out with an empty key", "ling", (c) => c.userKey("")],
+    // the same letters to read, but not the same characters
+    ["a key equal only by Unicode equivalence", "ling\u00e9", (c) => c.userKey("linge\u0301")],
   ])("refuses %s, and stays as it was", async (_, first, change) => {
     const context = await config.newContext().userKey(first).attributeValue("plan", "free").build();
     const before = { ...context.attributes };
