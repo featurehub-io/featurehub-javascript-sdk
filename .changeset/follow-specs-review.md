@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.21.0, feature store 1.10.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.21.1, feature store 1.10.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 

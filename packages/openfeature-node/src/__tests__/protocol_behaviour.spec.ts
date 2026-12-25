@@ -960,6 +960,24 @@ describe("the first request with a server-evaluated key", () => {
     await p.onClose();
   });
 
+  it("is not made by a flag read before initialisation", async () => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider({ cacheTimeToLiveMs: 60000 });
+    expect(await p.resolveStringEvaluation("tofu", "juad", lings, console)).toMatchObject({
+      value: "juad",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([]);
+    await p.initialize(lings);
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
   it("is the only stream", async () => {
     const opened: string[] = [];
     const original = FeatureHubEventSourceClient.eventSourceProvider;

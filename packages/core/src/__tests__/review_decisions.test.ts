@@ -149,6 +149,10 @@ describe("what is logged", () => {
     ["as its version", { ...feature1, version: "/?apiKey=chago" }],
     ["as its key", { ...feature1, key: { url: "/?apiKey=chago" } }],
     ["as its key, as text", { ...feature1, key: "https://omu.co/?apiKey=chago" }],
+    ...["id", "version", "type", "value", "l"].map((missing): [string, unknown] => [
+      `as its key, with no ${missing}`,
+      { ...feature1, key: "https://omu.co/?apiKey=chago", [missing]: undefined },
+    ]),
     ["as its id", { ...feature1, id: "/?apiKey=chago" }],
     ["as its value", { ...feature1, value: "/?apiKey=chago" }],
     ["as its lock", { ...feature1, l: "/?apiKey=chago" }],
