@@ -51,4 +51,15 @@ describe("matching what the context supplies", () => {
     expect(matches("IP_ADDRESS", "EXCLUDES", ["10.0.0.0/8"], "::1")).toBe(false);
     expect(matches("IP_ADDRESS", "INCLUDES", ["char-siu", "10.0.0.0/8"], "10.1.1.1")).toBe(true);
   });
+
+  // rollout-strategies.yaml SEMANTIC_VERSION.range
+  it.each([
+    ["^1.2+build", "1.3.0", true],
+    ["^1.2+build", "2.0.0", false],
+    ["* || >=1.2.3-beta", "1.2.3-beta", false],
+    [">=0.0.0 || >=1.2.3-beta", "1.2.3-beta", false],
+    [">=1.2.3-beta || ^3.0.0", "1.2.3-beta", true],
+  ])("the range %s includes %s: %s", (range, version, expected) => {
+    expect(matches("SEMANTIC_VERSION", "INCLUDES", [range], version)).toBe(expected);
+  });
 });

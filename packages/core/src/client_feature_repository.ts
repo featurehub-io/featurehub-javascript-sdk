@@ -88,6 +88,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _sourceHasSentFullSet = false;
   // FeatureHub has sent a full set, whatever the context
   private _featureHubHasSentFullSet = false;
+  /** the store that is the only source has: see onlySource */
+  private _onlySourceHasSentFullSet = false;
   // with updates held back by catch-and-release, the features there would be without it
   private _heldBack: Map<string, FeatureState> | undefined;
   private _contextHeader: string | undefined;
@@ -225,9 +227,14 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               break;
             }
 
-            if (source === LOCAL_YAML_STORE && this._featureHubHasSentFullSet) {
+            if (
+              source === LOCAL_YAML_STORE &&
+              (this._featureHubHasSentFullSet || this._onlySourceHasSentFullSet)
+            ) {
               // it would remove every feature that is not in the file (feature-store.yaml yaml.store.after_featurehub)
-              fhLog.warn("ignoring the features of a YAML file, as FeatureHub's have arrived");
+              fhLog.warn(
+                `ignoring the features of a YAML file, as ${this._featureHubHasSentFullSet ? "FeatureHub's" : "the shared store's"} have arrived`,
+              );
               break;
             }
 
@@ -238,6 +245,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               .forEach(
                 (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
               );
+            if (source === this.onlySource) this._onlySourceHasSentFullSet = true;
             const fromStore = isStoreSource(source);
             const origin = this._origin(source, true);
             // FeatureHub's first features replace a store's, rather than being held back

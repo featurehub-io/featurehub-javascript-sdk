@@ -53,7 +53,7 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
       clearTimeout(timeoutId);
 
       if (response.status < 200 || response.status >= 300) {
-        fhLog.trace(`update result -> error ${response.status}: ${response.statusText}`);
+        fhLog.trace(`update result -> error ${response.status}`);
         return false;
       }
 

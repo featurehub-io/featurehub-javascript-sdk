@@ -267,7 +267,7 @@ export class PollingBase implements PollingService {
       }
 
       if (!response.ok && response.status !== 304) {
-        throw new PollingError(response.status, response.statusText);
+        throw new PollingError(response.status);
       }
 
       if (response.status === 304) {
@@ -454,8 +454,9 @@ export class PollingBase implements PollingService {
 export class PollingError extends Error {
   public readonly status: number;
 
-  constructor(status: number, statusText?: string) {
-    super(`Failed to fetch features: ${status} ${statusText ?? ""}`.trim(), { cause: status });
+  // not the text that came with the status: a proxy can repeat the URL there, with the user's context and the API key
+  constructor(status: number) {
+    super(`Failed to fetch features: ${status}`, { cause: status });
     this.status = status;
   }
 }

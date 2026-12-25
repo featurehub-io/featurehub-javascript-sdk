@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.22.0, feature store 1.11.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.23.0, feature store 1.12.0, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -40,8 +40,8 @@ Follows FeatureHub protocol 1.22.0, feature store 1.11.0, rollout strategies 2.1
 - Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
 - The local storage store ignores a late update that is older than what it holds, and does not store a lone update as if it were every feature.
 - Features that arrive just as the context changes are stored for the context they were evaluated for. If a feature listener changed the context, they were also taken for the new context's, so `build()` did not wait.
-- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor is an answer that cannot be read, and of the features received only their keys and versions are. The error for a Redis URL that is not valid does not have its password.
-- A YAML store created once FeatureHub's features have arrived is ignored. It removed every feature that is not in its file.
+- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor is an answer that cannot be read, and of the features received only their keys and versions are. The error for a Redis URL that is not valid does not have its password, and of an error Redis answers with, which can repeat it, only the code is logged (`ERR`, say). The text that comes with an HTTP status is not logged either, nor in `PollingError`'s message.
+- A YAML store created once FeatureHub's features have arrived is ignored. It removed every feature that is not in its file. With a read-only config it is ignored once the shared store's features have been read.
 - `waitForReady` returns when the config is closed. It waited for its whole time.
 - With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once, and `initialize` fails at once if its only request does. A context change in the web provider ends then too, and setting the context again makes a new request.
 - In the web provider, a flag read in the same millisecond that a context change timed out no longer has the earlier context's value.
@@ -76,7 +76,7 @@ Follows FeatureHub protocol 1.22.0, feature store 1.11.0, rollout strategies 2.1
 - Stored features of which none is valid, such as `[{}]`, are ignored, rather than removing every feature. This goes for the local storage store too.
 - With a cluster, a deletion that was interrupted corrects the stored sha when it is retried, so that other processes see it, and closing the store while the connection is down disconnects within 5 seconds. It never did.
 - A feature that could not be written, but that another process stored, is removed once FeatureHub has deleted it. It came back at the next refresh.
-- An out-of-date full set no longer leaves Redis with an older version of a feature than the application has, after a newer one could not be written.
+- An out-of-date full set no longer leaves Redis with an older version of a feature than the application has, after a newer one could not be written, or came before the first full set.
 - If Redis is emptied, the store writes back what it last held, not features that another process had since deleted.
 - If Redis cannot be read when the store starts, the first read that succeeds writes what FeatureHub has sent, and removes the features it no longer has. An empty Redis stayed empty until FeatureHub's next update.
 - With a read-only config, Redis's features always win over another store's.

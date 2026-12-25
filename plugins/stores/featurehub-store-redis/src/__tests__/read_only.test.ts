@@ -214,13 +214,42 @@ describe("a store with a read-only config", () => {
 
     config
       .repository()
-      .notify(SSEResultState.Features, [feat("ling", 1, "yaml")], "local-yaml-store");
+      .notify(SSEResultState.Features, [feat("ling", 1, "stored")], "local-session-store");
     await vi.advanceTimersByTimeAsync(0);
 
     expect(values()).toEqual({ ling: "mango", orm: "tofu" });
     expect(notify).toHaveBeenCalledTimes(3);
     expect(redis.reads).toBe(reads);
     expect(redis.forbidden).toEqual([]);
+  });
+
+  // yaml.store.after_featurehub
+  it("ignores a YAML file's features once it has loaded its own, and no listener is told", async () => {
+    redis.hold("1", [feat("ling", 1, "mango")]);
+    const { config, store, notify, values } = start(redis);
+    config
+      .repository()
+      .notify(SSEResultState.Features, [feat("tofu", 1, "yaml")], "local-yaml-store");
+    expect(values()).toEqual({ tofu: "yaml" }); // until then the file's are used
+
+    await store.init();
+    expect(values()).toEqual({ ling: "mango" });
+
+    const processUpdates = vi.fn();
+    config
+      .repository()
+      .registerRawUpdateFeatureListener({ processUpdates, close: () => {} } as never);
+    const told = vi.fn();
+    config.repository().feature("ling").addListener(told);
+    notify.mockClear();
+    config
+      .repository()
+      .notify(SSEResultState.Features, [feat("ling", 9, "yaml")], "local-yaml-store");
+    expect(values()).toEqual({ ling: "mango" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).toHaveBeenCalledOnce(); // nothing needed putting back
+    expect(processUpdates).not.toHaveBeenCalled();
+    expect(told).not.toHaveBeenCalled();
   });
 
   it("reads once at a time, however slow Redis is", async () => {

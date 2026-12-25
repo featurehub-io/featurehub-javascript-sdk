@@ -971,6 +971,43 @@ describe("RedisSessionStore", () => {
       });
     });
 
+    // Redis is empty, and a lone feature is never written as every feature
+    describe("single features received before the first full set", () => {
+      const ling5 = { ...ling, version: 5 };
+      const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[];
+
+      it.each([
+        ["once connected", true],
+        ["while connecting", false],
+      ])("writes the newer version that the repository keeps: %s", async (_when, connected) => {
+        const { store } = makeStore(redis, repo);
+        const init = store.init();
+        if (connected) await init;
+        repo.notify(SSEResultState.Feature, ling5, "streaming-service");
+        if (connected) await flushAsync();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await init;
+        await flushAsync();
+        expect(repo.feature("ling").version).toBe(5);
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("removes one that the set leaves out, if another process has stored it", async () => {
+        const { store } = makeStore(redis, repo);
+        await store.init();
+        repo.notify(SSEResultState.Feature, orm, "streaming-service");
+        await flushAsync();
+        seedRedis(redis, [ling, orm]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling]);
+        await refresh();
+        expect(repo.feature("orm").exists).toBe(false);
+        store.close();
+      });
+    });
+
     describe("a removal that could not be written", () => {
       const start = async () => {
         const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });

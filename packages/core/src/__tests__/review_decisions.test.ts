@@ -190,6 +190,54 @@ describe("what is logged", () => {
     },
   );
 
+  it("does not have the text that came with an HTTP status, which can repeat the URL", async () => {
+    const lines = recorded();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        statusText: "no answer for /?token=chago",
+        headers: new Headers(),
+        text: async () => "",
+      })),
+    );
+    class Polling extends PollingBase {
+      constructor() {
+        super(
+          "https://omu.co",
+          5000,
+          async () => "sha",
+          {},
+          () => {},
+        );
+      }
+    }
+    const error = await new Polling().poll().catch((e) => e);
+    expect(String(error)).toContain("503");
+    expect(String(error)).not.toMatch(secrets);
+    await new FeaturePostUpdater().post("https://omu.co/pastry", { value: true }, {} as any);
+    expect(lines.join("\n")).toContain("503");
+    expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it.each(["version", "type"])(
+    "does not have a URL that is the key of a snapshot's feature with no %s",
+    async (missing) => {
+      const lines = recorded();
+      const item = { ...feature1, key: "https://omu.co/?apiKey=chago", [missing]: undefined };
+      const config = featureSnapshotConfig({
+        url: "https://omu.co/features",
+        intervalMs: 0,
+        fetch: async () => new Response(JSON.stringify([item])),
+      });
+      await config.newContext().build();
+      config.close();
+      expect(lines.join("\n")).toContain("not a feature snapshot");
+      expect(lines.join("\n")).not.toMatch(secrets);
+    },
+  );
+
   it("does not have the user's context when a snapshot request fails", async () => {
     const lines = recorded();
     const config = featureSnapshotConfig({
