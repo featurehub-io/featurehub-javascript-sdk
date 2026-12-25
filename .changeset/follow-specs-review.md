@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.21.1, feature store 1.10.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.22.0, feature store 1.11.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
 
 **One context's values are no longer given to another**
 
@@ -32,6 +32,7 @@ Follows FeatureHub protocol 1.21.1, feature store 1.10.0, rollout strategies 2.1
 - A feature that is renamed in FeatureHub moves to its new key, and the old key has no value. A single update left the value under both, and a late one from before the rename could bring the old key back. The snapshot store and the OpenFeature providers follow it too, and `PROVIDER_CONFIGURATION_CHANGED` has both keys.
 - A store's copy from before a rename or a change of type no longer undoes it.
 - With catch-and-release, a change without a new version (of a lock, a key or a rollout strategy) is released. It was lost.
+- A feature whose version is not a number is ignored, as one without a version is. It was applied, and stored in Redis.
 - Listeners are called once every feature of an update is in place, so they never read half of it.
 - `waitForReady` returns as soon as the features arrive, and on time when they do not. It could take 200 ms longer.
 - The snapshot client never sends an application's own `If-None-Match`. A 304 to its first request left it with no features.
@@ -74,6 +75,8 @@ Follows FeatureHub protocol 1.21.1, feature store 1.10.0, rollout strategies 2.1
 - A refresh no longer undoes a rename or a change of type that FeatureHub has sent.
 - Stored features of which none is valid, such as `[{}]`, are ignored, rather than removing every feature. This goes for the local storage store too.
 - With a cluster, a deletion that was interrupted corrects the stored sha when it is retried, so that other processes see it, and closing the store while the connection is down disconnects within 5 seconds. It never did.
+- A feature that could not be written, but that another process stored, is removed once FeatureHub has deleted it. It came back at the next refresh.
+- An out-of-date full set no longer leaves Redis with an older version of a feature than the application has, after a newer one could not be written.
 - If Redis is emptied, the store writes back what it last held, not features that another process had since deleted.
 - If Redis cannot be read when the store starts, the first read that succeeds writes what FeatureHub has sent, and removes the features it no longer has. An empty Redis stayed empty until FeatureHub's next update.
 - With a read-only config, Redis's features always win over another store's.

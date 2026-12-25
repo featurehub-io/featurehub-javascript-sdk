@@ -259,10 +259,14 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   /**
    * Merges the incoming features into what Redis holds, without the features whose ids are in removed. It throws a
    * WatchError if another process writes at the same time.
+   *
+   * @param received - features this process has had that FeatureHub no longer has, which may never have been written:
+   * they are removed too, unless the stored copy is newer, as that one has been made again
    */
   private async _storeFeatures(
     incoming: FeatureState[],
-    removed: Set<string> = new Set(),
+    removedIds: Set<string> = new Set(),
+    received: FeatureState[] = [],
   ): Promise<void> {
     const singleNode = this._isCluster ? undefined : (this._client as RedisSingleNodeLike);
 
@@ -271,6 +275,12 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     const currentSha = await this._client.get(this._shaKey());
     const held = currentSha === null ? null : await this._readFeaturesFromRedis();
     const stored = held && this._withoutUnremoved(held);
+    const removed = new Set(removedIds);
+    for (const f of held ?? []) {
+      if (received.some((r) => r.id === f.id && (f.version ?? -1) <= (r.version ?? -1))) {
+        removed.add(f.id);
+      }
+    }
     this._removing.push(...(held ?? []).filter((f) => removed.has(f.id)));
     // an update may be the first to find that Redis has lost them, so the whole set is written
     const existing = stored ?? this._whatRedisHad();
@@ -467,10 +477,29 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   // ── async handlers for RawUpdateFeatureListener callbacks ───────────────
 
-  private async _handleProcessUpdates(features: FeatureState[]): Promise<void> {
+  private async _handleProcessUpdates(
+    features: FeatureState[],
+    received: FeatureState[] = [],
+  ): Promise<void> {
     // the features the set leaves out are judged against those stored, which may not have been read yet
     this._lastFeatures ??= (await this._readFeaturesFromRedis()) ?? undefined;
-    await this._storeFeatures(features, new Set(this._missingFrom(features).map((f) => f.id)));
+    await this._storeFeatures(
+      features,
+      new Set(this._missingFrom(features).map((f) => f.id)),
+      received,
+    );
+  }
+
+  /**
+   * A full set with the newer version of a feature where this process has one, as the repository keeps that too
+   * (feature-store.yaml redis_store.on_update.full_set_with_older). One with another key has been renamed.
+   */
+  private _withNewer(features: FeatureState[], held: Iterable<FeatureState>): FeatureState[] {
+    const byId = new Map([...held].map((f) => [f.id, f]));
+    return features.map((f) => {
+      const there = byId.get(f.id);
+      return there?.key === f.key && (there.version ?? -1) > (f.version ?? -1) ? there : f;
+    });
   }
 
   /**
@@ -728,20 +757,21 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     }
     if (!this._follows(source)) return;
     const before = this._known ?? [];
-    this._known = features;
+    const set = this._withNewer(features, before);
+    const received = before.filter((f) => !set.some((k) => this._isSame(k, f)));
+    this._known = set;
+    const sent = this._withNewer(features, this._sent.values());
     this._sent.clear();
-    features.forEach((f) => this._sent.set(f.id, f));
+    sent.forEach((f) => this._sent.set(f.id, f));
+    // any newer than FeatureHub's are in the set to write
     this._unwritten = [];
     this._unremoved = this._unremoved.filter((u) => !features.some((f) => this._isSame(f, u)));
     void this._write(
       "processUpdates",
-      features,
-      () => this._handleProcessUpdates(features),
+      set,
+      () => this._handleProcessUpdates(set, received),
       // FeatureHub may have sent a newer version than Redis was last seen to have
-      () => [
-        ...this._missingFrom(features),
-        ...before.filter((f) => !features.some((k) => this._isSame(k, f))),
-      ],
+      () => [...this._missingFrom(set), ...received],
     );
   }
 

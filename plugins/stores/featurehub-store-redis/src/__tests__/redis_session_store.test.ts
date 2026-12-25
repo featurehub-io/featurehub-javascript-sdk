@@ -905,6 +905,72 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
+    describe("a full set after an update that could not be written", () => {
+      const start = async (update: FeatureState) => {
+        const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
+        await store.init();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        redis.watchFailTimes = 1;
+        repo.notify(SSEResultState.Feature, update, "streaming-service");
+        await flushAsync();
+        expect(redis.watchFailTimes).toBe(0); // it was given up
+        return store;
+      };
+      const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[];
+      const ling5 = { ...ling, version: 5 };
+
+      it("removes the feature if another process has stored it, and the set leaves it out", async () => {
+        const store = await start(orm);
+        seedRedis(redis, [ling, orm]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling]);
+
+        await refresh();
+        expect(repo.feature("orm").exists).toBe(false);
+        store.close();
+      });
+
+      it("keeps a newer copy, and a feature this process never had", async () => {
+        const store = await start(orm);
+        seedRedis(redis, [ling, ormV2, fiona]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling, ormV2, fiona]);
+        store.close();
+      });
+
+      it("writes the newer version that the repository keeps", async () => {
+        const store = await start(ling5);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(repo.feature("ling").version).toBe(5);
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("writes the newer version if Redis has been emptied", async () => {
+        const store = await start(ling5);
+        redis.store.clear();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("uses the set's copy of a feature that has been renamed", async () => {
+        const store = await start(ling5);
+        redis.store.clear();
+        const renamed = { ...ling, key: "lingling-kwong", version: 2 };
+        repo.notify(SSEResultState.Features, [renamed], "streaming-service");
+        await flushAsync();
+        expect(repo.feature("lingling-kwong").version).toBe(2);
+        expect(stored()).toEqual([renamed]);
+        store.close();
+      });
+    });
+
     describe("a removal that could not be written", () => {
       const start = async () => {
         const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
