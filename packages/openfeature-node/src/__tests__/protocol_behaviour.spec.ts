@@ -4,6 +4,7 @@ import {
   EdgeFeatureHubConfig,
   type EdgeService,
   EdgeType,
+  FeatureHubEventSourceClient,
   type FeatureRolloutStrategy,
   type FeatureState,
   FeatureValueType,
@@ -921,5 +922,78 @@ describe("a server-evaluated key is for one user", () => {
       t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("paid", "ling"), console),
     ).resolves.toMatchObject({ value: "for paid" });
     await t.provider.onClose();
+  });
+});
+
+// featurehub-protocol.yaml providers.initialisation.first_request
+describe("the first request with a server-evaluated key", () => {
+  const lings = { targetingKey: "ling", plan: "free" };
+  const provider = (options: object) =>
+    new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server",
+      waitForReadyMs: 2000,
+      ...options,
+    });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 60000 }],
+    ["passive, once", { cacheTimeToLiveMs: 0 }],
+    ["active", { pollIntervalMs: 60000 }],
+    ["active, once", { pollIntervalMs: 0 }],
+  ])("is the only one, and has the user's context (%s)", async (_mode, options) => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      expect(url).not.toContain("contextSha=0&");
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider(options);
+    await p.initialize(lings);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
+  it("is the only stream", async () => {
+    const opened: string[] = [];
+    const original = FeatureHubEventSourceClient.eventSourceProvider;
+    FeatureHubEventSourceClient.eventSourceProvider = (url) => {
+      opened.push(url);
+      return {
+        addEventListener: (name: string, listener: (e: unknown) => void) => {
+          if (name === "features") setTimeout(() => listener({ data: "[]", lastEventId: "" }), 20);
+        },
+        close: () => {},
+      } as never;
+    };
+    try {
+      const p = provider({ transport: "streaming" });
+      await p.initialize(lings);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).not.toContain("contextSha=0&");
+      await p.onClose();
+    } finally {
+      FeatureHubEventSourceClient.eventSourceProvider = original;
+    }
+  });
+
+  it("is not made with an invalid configuration, which fails initialisation", async () => {
+    const p = provider({
+      configFactory: () => {
+        const config = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/server");
+        config.edgeServiceProvider(() => {
+          throw new Error("fwend is missing");
+        });
+        return config;
+      },
+    });
+    await expect(p.initialize(lings)).rejects.toThrow("fwend is missing");
+    await p.onClose();
   });
 });

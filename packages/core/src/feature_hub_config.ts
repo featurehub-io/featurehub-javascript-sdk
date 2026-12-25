@@ -242,6 +242,15 @@ export interface FeatureHubConfig {
   init(): FeatureHubConfig;
 
   /**
+   * Creates the connection, as init() does, but asks for nothing: the first context to be built does, so with a
+   * server-evaluated key no request is made without the user's context.
+   *
+   * @internal for the OpenFeature providers
+   * @throws whatever is wrong with the configuration, which build() only logs
+   */
+  prepareConnection?(): void;
+
+  /**
    * Waits until the repository reaches Ready state, polling every 200ms. Ensures the edge service
    * has had its poll method called. Returns the final Readyness state.
    *

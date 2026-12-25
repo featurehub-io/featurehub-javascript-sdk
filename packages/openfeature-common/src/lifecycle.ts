@@ -265,7 +265,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** Transport used when the options do not select one; undefined keeps the config's own mode. */
   protected abstract get defaultTransport(): Transport | undefined;
 
-  /** Creates the config, wires its listeners, applies the transport and calls `init()`. */
+  /** Creates the config, wires its listeners, applies the transport and starts the connection. */
   protected startConfig(): FeatureHubConfig {
     const cfg = this.options.configFactory
       ? this.options.configFactory({ ...this.options, host: this.host, apiKey: this.apiKey })
@@ -325,7 +325,13 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (!this.readOnly) {
       applyTransport(cfg, this.options, this.defaultTransport);
     }
-    cfg.init();
+    if (!this.clientEval && cfg.prepareConnection) {
+      // the context change that follows makes the first request
+      // (featurehub-protocol.yaml providers.initialisation.first_request)
+      cfg.prepareConnection();
+    } else {
+      cfg.init();
+    }
     return cfg;
   }
 

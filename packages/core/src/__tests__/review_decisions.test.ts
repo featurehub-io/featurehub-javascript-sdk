@@ -148,6 +148,10 @@ describe("what is logged", () => {
     ["as its type", { ...feature1, type: "/?apiKey=chago" }],
     ["as its version", { ...feature1, version: "/?apiKey=chago" }],
     ["as its key", { ...feature1, key: { url: "/?apiKey=chago" } }],
+    ["as its key, as text", { ...feature1, key: "https://omu.co/?apiKey=chago" }],
+    ["as its id", { ...feature1, id: "/?apiKey=chago" }],
+    ["as its value", { ...feature1, value: "/?apiKey=chago" }],
+    ["as its lock", { ...feature1, l: "/?apiKey=chago" }],
   ])("does not have a URL that is in the answer %s", (_where, item) => {
     const lines = recorded();
     new ClientFeatureRepository().notify(SSEResultState.Features, [feature1, item], "polling");

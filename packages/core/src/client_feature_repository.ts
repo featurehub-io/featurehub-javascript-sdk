@@ -44,10 +44,16 @@ import {
 
 const LOCAL_YAML_STORE = "local-yaml-store";
 
+// what a feature's key can be: a URL, say, has other characters
+const LOGGABLE_KEY = /^[\w.-]+$/;
+
 /** the features' keys and versions, and nothing else: what is not a feature could be a URL, with an API key */
 function loggable(data: unknown): string {
   return (Array.isArray(data) ? data : [data])
-    .filter((f) => typeof f?.key === "string" && typeof f.version === "number")
+    .filter(
+      (f) =>
+        typeof f?.key === "string" && LOGGABLE_KEY.test(f.key) && typeof f.version === "number",
+    )
     .map((f) => `${f.key} v${f.version}`)
     .join(", ");
 }

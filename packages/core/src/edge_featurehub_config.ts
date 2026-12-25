@@ -493,6 +493,12 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this;
   }
 
+  prepareConnection(): void {
+    if (this._isClosed || this._initialized) return;
+    this.repository();
+    this.getOrCreateEdgeService(this.edgeServiceProvider());
+  }
+
   async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
     this.init();
 
