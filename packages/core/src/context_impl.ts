@@ -314,6 +314,11 @@ export class ServerEvalFeatureContext extends BaseClientContext {
     this.stopWaiting();
   }
 
+  /** its connection was closed, and the next build() makes another, or uses the one that has been made since */
+  connectionClosed(): void {
+    this._currentEdge = undefined;
+  }
+
   private stopWaiting(): void {
     [...this._waiting].forEach((done) => done());
   }
@@ -428,14 +433,27 @@ export class ServerEvalFeatureContext extends BaseClientContext {
 }
 
 export class ClientEvalFeatureContext extends BaseClientContext {
-  constructor(repository: InternalFeatureRepository, edgeService: EdgeService) {
+  private readonly _connection: (() => EdgeService | undefined) | undefined;
+
+  /**
+   * @param repository - holds the features
+   * @param edgeService - the connection there is
+   * @param connection - the connection there is by now, if that one can be replaced; undefined while there is none
+   */
+  constructor(
+    repository: InternalFeatureRepository,
+    edgeService: EdgeService,
+    connection?: () => EdgeService | undefined,
+  ) {
     super(repository);
 
     this._currentEdge = edgeService;
+    this._connection = connection;
   }
 
   async build(): Promise<ClientContext> {
-    this._currentEdge!.poll()
+    this.edgeService()
+      .poll()
       ?.then(() => {})
       .catch(() => {}); // in case it hasn't already been initialized
 
@@ -443,10 +461,11 @@ export class ClientEvalFeatureContext extends BaseClientContext {
   }
 
   close(): void {
-    this._currentEdge!.close();
+    this.edgeService().close();
   }
 
   edgeService(): EdgeService {
+    this._currentEdge = this._connection?.() ?? this._currentEdge;
     return this._currentEdge!;
   }
 

@@ -256,7 +256,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       );
     }
 
-    return this.newContext().feature(name);
+    return this.sharedContext(this.repository(), this.edgeServiceProvider()).feature(name);
   }
 
   public apiKey(apiKey: string): FeatureHubConfig {
@@ -329,14 +329,29 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       return new ClientEvalFeatureContext(
         repository,
         this.getOrCreateEdgeService(edgeService, repository),
+        () => this._edgeServices[0],
       );
     }
 
+    const context = this.sharedContext(repository, edgeService);
+    // featurehub-protocol.yaml transport.replaced_connection.carry_on: building it makes a connection in place of the
+    // one that was closed, for every context the application has
+    if (this._edgeServices.length === 0 && this._closedEdgeServices.length > 0) {
+      context.connectionClosed();
+    }
+    return context;
+  }
+
+  /** the one context there is with a server-evaluated key */
+  private sharedContext(
+    repository: InternalFeatureRepository,
+    edgeService: EdgeServiceProvider,
+  ): ServerEvalFeatureContext {
     // if they are using a server evaluated key, then we don't change the context, we tell the context about the
     // updated context and it refreshes the existing connection.
     if (!this._clientContext) {
       this._clientContext = new ServerEvalFeatureContext(repository, () =>
-        this.getOrCreateEdgeService(edgeService!, repository),
+        this.getOrCreateEdgeService(edgeService, repository),
       );
     }
 

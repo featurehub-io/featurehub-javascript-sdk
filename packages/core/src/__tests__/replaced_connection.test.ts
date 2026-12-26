@@ -1,8 +1,9 @@
 import { createServer, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type ClientEvalFeatureContext,
   contextSha,
   type CryptoProvider,
   EdgeFeatureHubConfig,
@@ -76,7 +77,7 @@ describe("requests to FeatureHub", () => {
     await new Promise((r) => server.close(r));
   });
 
-  // featurehub-protocol.yaml transport.one_connection.replaced
+  // featurehub-protocol.yaml transport.replaced_connection
   describe("made by a connection that has been replaced", () => {
     const replace = async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
@@ -129,6 +130,116 @@ describe("requests to FeatureHub", () => {
       reply(0, 200, [pastry("the last one")]);
       await until(() => config.isReady);
       expect(config.repository().feature("kwong_pastry").value).toBe("the last one");
+    });
+  });
+
+  // featurehub-protocol.yaml transport.replaced_connection.carry_on
+  describe("made once a connection has been replaced", () => {
+    const start = async (key: string) => {
+      config = new EdgeFeatureHubConfig(url, key);
+      config.restActive(60000);
+      const held = config.newContext().userKey("ling").attributeValue("plan", "free");
+      const built = held.build();
+      await until(() => requests.length === 1);
+      reply(0, 200, [pastry("first")]);
+      await built;
+      await until(() => config.isReady);
+      return held;
+    };
+    const header = (plan: string) => `plan=${plan},userkey=ling`;
+
+    it.each<[string, (c: EdgeFeatureHubConfig) => unknown]>([
+      ["passive", (c) => c.restPassive(60000)],
+      ["active", (c) => c.restActive(60000)],
+    ])("has the user's context, with %s polling", async (_name, mode) => {
+      const held = await start("default/ling");
+      config.closeEdge();
+      expect(config.edgeConnected).toBe(false);
+      mode(config);
+
+      const built = config.newContext().build();
+      await until(() => requests.length === 2);
+      expect(config.edgeConnected).toBe(true);
+      expect(requests[1]!.header).toBe(header("free"));
+      expect(requests[1]!.sha).toBe(await contextSha(header("free")));
+      reply(1, 200, [pastry("second", 2)]);
+      await built;
+      expect(held.getString("kwong_pastry")).toBe("second");
+
+      // the context the application already had goes on with the new connection
+      const changed = held.attributeValue("plan", "paid").build();
+      await until(() => requests.length === 3);
+      expect(requests[2]!.header).toBe(header("paid"));
+      reply(2, 200, [pastry("third", 3)]);
+      await changed;
+      expect(held.getString("kwong_pastry")).toBe("third");
+      await wait(30);
+      expect(requests.length).toBe(3);
+    });
+
+    it("has a change made while there was no connection", async () => {
+      const held = await start("default/ling");
+      config.closeEdge();
+      held.attributeValue("plan", "paid");
+      const built = config.newContext().build();
+      await until(() => requests.length === 2);
+      expect(requests[1]!.header).toBe(header("paid"));
+      reply(1, 200, [pastry("for paid")]);
+      await built;
+      expect(held.getString("kwong_pastry")).toBe("for paid");
+    });
+
+    it.each(["default/ling", "default/ling*kwong"])(
+      "is made for a flag read through a context from before, with the key %s",
+      async (key) => {
+        const held = await start(key);
+        const now = vi.spyOn(Date, "now");
+        try {
+          config.closeEdge();
+          config.restPassive(60000);
+          const built = config.newContext().build();
+          await until(() => requests.length === 2);
+          reply(1, 200, [pastry("second", 2)]);
+          await built;
+          await until(() => held.getString("kwong_pastry") === "second");
+          await wait(20);
+          expect(requests.length).toBe(2);
+
+          const later = performance.timeOrigin + performance.now() + 61000;
+          now.mockImplementation(() => later);
+          expect(held.getString("kwong_pastry")).toBe("second");
+          await vi.waitFor(() => expect(requests.length).toBe(3));
+          expect(requests[2]!.header).toBe(key.includes("*") ? undefined : header("free"));
+          reply(2, 200, [pastry("third", 3)]);
+          await vi.waitFor(() => expect(held.getString("kwong_pastry")).toBe("third"));
+          expect(requests.length).toBe(3);
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
+    it("is the one a client-evaluated context from before uses", async () => {
+      const held = (await start("default/ling*kwong")) as ClientEvalFeatureContext;
+      const before = held.edgeService();
+      config.closeEdge();
+      config.restPassive(60000);
+      const fresh = config.newContext() as ClientEvalFeatureContext;
+      expect(held.edgeService()).toBe(fresh.edgeService());
+      expect(held.edgeService()).not.toBe(before);
+    });
+
+    it("is not made by reading a flag from the config, only by a new context", async () => {
+      const held = await start("default/ling");
+      config.closeEdge();
+      expect(config.feature("kwong_pastry").value).toBe("first");
+      const changed = held.attributeValue("plan", "paid").build();
+      await until(() => requests.length === 2);
+      reply(1, 200, [pastry("for paid")]);
+      await changed;
+      // the closed connection's one request
+      expect(config.edgeConnected).toBe(false);
+      expect(held.getString("kwong_pastry")).toBe("for paid");
     });
   });
 

@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -115,3 +117,42 @@ describe("request URLs", () => {
     expect(snapshotRequestUrl(c.url, c.context)).toBe(c.request);
   });
 });
+
+// featurehub-protocol.yaml conformance request-urls.path-escapes: as a real HTTP server receives them
+it.each(["polling", "updating"])(
+  "sends the escapes of the host's path as given when %s",
+  async (how) => {
+    const received: Array<string> = [];
+    const server = createServer((req, res) => {
+      received.push(req.url!);
+      res.end("[]");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as AddressInfo;
+    const pollingProvider = FeatureHubPollingClient.pollingClientProvider;
+    FeatureHubPollingClient.pollingClientProvider = (options, url, frequency, callback) =>
+      new TestPolling(options, url, frequency, callback);
+    const config = new EdgeFeatureHubConfig(
+      `http://127.0.0.1:${port}/a%7eb%7E%2d`,
+      "default/ling*orm",
+    );
+    try {
+      if (how === "polling") {
+        config.restActive(0);
+        await config.newContext().build();
+        await vi.waitFor(() => expect(received.length).toBe(1));
+        expect(received[0]).toBe(
+          "/a%7eb%7E%2d/features?apiKey=default%2Fling*orm&contextSha=0&sdk_version=2",
+        );
+      } else {
+        await new FeatureUpdater(config).updateKey("kwong_pastry", { lock: true });
+        expect(received).toEqual(["/a%7eb%7E%2d/features/default/ling*orm/kwong_pastry"]);
+      }
+    } finally {
+      config.forceClose();
+      FeatureHubPollingClient.pollingClientProvider = pollingProvider;
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+    }
+  },
+);

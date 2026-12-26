@@ -462,9 +462,16 @@ describe("LocalYamlFeatureStore", () => {
 });
 
 // featurehub-protocol.yaml featurehub_edge.request_url.in_logs: a parser's message can quote the file
-it("logs nothing of a file that cannot be read", () => {
+it.each([
+  ["an undefined alias", "flagValues:\n  chago: *always-wonder\n"],
+  ["a key given twice", "flagValues:\n  always-wonder: 1\n  always-wonder: 2\n"],
+  ["an unclosed quote", 'flagValues:\n  chago: "always-wonder\n'],
+  ["an unknown tag", "flagValues:\n  chago: !always-wonder 1\n"],
+  ["only text", "always-wonder\n"],
+  ["only text as its flagValues", "flagValues: always-wonder\n"],
+])("logs nothing of a file with %s", (_name, yaml) => {
   const file = join(tmpdir(), `kwong-${process.pid}.yaml`);
-  writeFileSync(file, "flagValues:\n  chago: *always-wonder\n");
+  writeFileSync(file, yaml);
   const lines: unknown[] = [];
   const spies = (["log", "warn", "error", "trace", "info", "debug"] as const).map((level) =>
     vi.spyOn(console, level).mockImplementation((...args) => void lines.push(...args)),

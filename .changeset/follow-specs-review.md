@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.24.0, feature store 1.13.0, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
+Follows FeatureHub protocol 1.25.0, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -47,6 +47,8 @@ Follows FeatureHub protocol 1.24.0, feature store 1.13.0, rollout strategies 2.1
 - In the web provider, a flag read in the same millisecond that a context change timed out no longer has the earlier context's value.
 - With a server-evaluated key, the OpenFeature providers' first request has the user's context. They made one without it first, and waited for its answer, or opened a stream only to close it.
 - After `closeEdge()`, once a new connection has been made, whatever the old one is still answered with is ignored. Its features could replace the new one's, and a rejection stopped the new one for good. A custom edge service can be told with the optional `replaced()`.
+- With a server-evaluated key, `newContext().build()` after `closeEdge()` makes a new connection, in the mode the config now has. It kept asking the closed one, so nothing arrived again. Contexts and OpenFeature providers made before that carry on with the new connection, and client-evaluated contexts do too.
+- Reading a flag with `config.feature()` no longer counts as another user of the context, which `config.close()` would have waited for.
 - `build()` returns at once if its stream is closed. It waited for 10 seconds.
 - The Node SDK can be loaded with an invalid `FEATUREHUB_CONNECT_TYPE` or `FEATUREHUB_CONNECT_INTERVAL`, which a read-only config does not use. Creating any other config with one is an error.
 - An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.

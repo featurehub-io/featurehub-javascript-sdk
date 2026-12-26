@@ -1653,6 +1653,21 @@ describe("RedisSessionStore", () => {
       expect(redis.store.size).toBe(0);
       store.close();
     });
+
+    it("loads what is stored, with a newer single feature, though the write is given up", async () => {
+      seedRedis(redis, [{ ...ling, version: 0 }, orm]);
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      redis.watchFailTimes = 2;
+      const initialised = store.init();
+      repo.notify(SSEResultState.Feature, ling, "streaming-service");
+      await initialised;
+      redis.emit("ready");
+      await vi.waitFor(() => expect(repo.feature("orm").exists).toBe(true));
+      await flushAsync();
+      expect(repo.feature("ling").version).toBe(1);
+      expect(stored()).toEqual(["ling", "orm"]);
+      store.close();
+    });
   });
 
   it("sorts ids by code unit for the sha", async () => {

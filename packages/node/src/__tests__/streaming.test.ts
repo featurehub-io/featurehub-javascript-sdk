@@ -271,6 +271,23 @@ describe("node streaming, protocol generation 2", () => {
     expect(requests[0]!.url).toBe("/features/default/sirilak?contextSha=0&sdk_version=2");
   });
 
+  it("sends the escapes of the host's path as given", async () => {
+    respond = (_req, res) => open(res);
+    const { port } = server.address() as AddressInfo;
+    const real = new EdgeFeatureHubConfig(
+      `http://127.0.0.1:${port}/a%7eb%7E%2d`,
+      "default/ling*orm",
+    );
+
+    client = new FeatureHubEventSourceClient(real, repo);
+    await client.poll();
+
+    await until(() => requests.length > 0);
+    expect(requests[0]!.url).toBe(
+      "/a%7eb%7E%2d/features/default/ling*orm?contextSha=0&sdk_version=2",
+    );
+  });
+
   it("reconnects after a clean bye with the last event id, which a bye with no id does not change", async () => {
     respond = (_req, res, n) => {
       open(res);
