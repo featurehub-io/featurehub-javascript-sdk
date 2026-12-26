@@ -89,8 +89,6 @@ export function featureSnapshotHandler(
       const request = {
         context: queryContext(req.url) ?? null,
         includeStrategies: options.serveStrategiesWithoutContext === true,
-        // one reading of the clock for the ETag and the body alike
-        now: store.now(),
       };
 
       const etag = store.etag(request);

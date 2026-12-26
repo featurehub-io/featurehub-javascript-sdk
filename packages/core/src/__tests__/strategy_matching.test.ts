@@ -303,7 +303,8 @@ describe("test the strategy matchers", () => {
     equals(RolloutStrategyAttributeConditional.Equals, [4, 7], "5", false);
     equals(RolloutStrategyAttributeConditional.Includes, [4, 7], "5", false);
     equals(RolloutStrategyAttributeConditional.NotEquals, [23, 100923], "5", true);
-    equals(RolloutStrategyAttributeConditional.Excludes, [23, 100923], "5", true);
+    // the string conditionals never match a number (rollout-strategies.yaml 2.0.0 matchers.NUMBER)
+    equals(RolloutStrategyAttributeConditional.Excludes, [23, 100923], "5", false);
     equals(RolloutStrategyAttributeConditional.NotEquals, [5], "5", false);
     equals(RolloutStrategyAttributeConditional.Greater, [2, 4], "5", true);
     equals(RolloutStrategyAttributeConditional.GreaterEquals, [2, 5], "5", true);
@@ -321,7 +322,8 @@ describe("test the strategy matchers", () => {
     equals(RolloutStrategyAttributeConditional.Equals, [4, 7], 5, false);
     equals(RolloutStrategyAttributeConditional.Includes, [4, 7], 5, false);
     equals(RolloutStrategyAttributeConditional.NotEquals, [23, 100923], 5, true);
-    equals(RolloutStrategyAttributeConditional.Excludes, [23, 100923], 5, true);
+    // the string conditionals never match a number (rollout-strategies.yaml 2.0.0 matchers.NUMBER)
+    equals(RolloutStrategyAttributeConditional.Excludes, [23, 100923], 5, false);
     equals(RolloutStrategyAttributeConditional.NotEquals, [5], 5, false);
     equals(RolloutStrategyAttributeConditional.Greater, [2, 4], 5, true);
     equals(RolloutStrategyAttributeConditional.GreaterEquals, [2, 5], 5, true);

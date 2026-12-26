@@ -2,7 +2,12 @@ import type { ClientContext, ContextAttribute, ContextRecord } from "./client_co
 import { xFeatureHubHeader } from "./context_header";
 import type { EdgeService } from "./edge_service";
 import type { EvaluatedFeature } from "./evaluated_feature";
-import { type EdgeServiceSupplier, type FeatureHubConfig, fhLog } from "./feature_hub_config";
+import {
+  type EdgeServiceSupplier,
+  type FeatureHubConfig,
+  fhLog,
+  UserChangedError,
+} from "./feature_hub_config";
 import type { FeatureStateHolder } from "./feature_state";
 import type { FeatureStateBaseHolder } from "./feature_state_holders";
 import type { FeatureHubRepository } from "./featurehub_repository";
@@ -261,7 +266,22 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _config?: FeatureHubConfig;
   private _xHeader: string | undefined;
   private _clientCount = 0;
+  private _configClosed = false;
+  // the one user it is for, and the context last built, which a refused change goes back to
+  private _built:
+    | { user: string | undefined; attributes: Map<string, ContextAttribute> }
+    | undefined;
+  // counts the calls to build(), so that each waits for the newest one's features
+  private _builds = 0;
+  // each ends the wait of a build()
+  private readonly _waiting = new Set<() => void>();
   private readonly newFeatureStateHandler;
+
+  /**
+   * The longest that build() waits for the context's features, however they come. They are still used if they
+   * arrive later.
+   */
+  public static featuresTimeoutMs = 10000;
 
   constructor(
     repository: InternalFeatureRepository,
@@ -288,9 +308,76 @@ export class ServerEvalFeatureContext extends BaseClientContext {
     return this._clientCount <= 0;
   }
 
+  /** nothing connects again once the config is closed (featurehub-protocol.yaml transport.one_connection) */
+  configClosed(): void {
+    this._configClosed = true;
+    this.stopWaiting();
+  }
+
+  /** its connection was closed, and the next build() makes another, or uses the one that has been made since */
+  connectionClosed(): void {
+    this._currentEdge = undefined;
+  }
+
+  private stopWaiting(): void {
+    [...this._waiting].forEach((done) => done());
+  }
+
+  /**
+   * Asks for the features of the context as it is now, and waits for them, for up to featuresTimeoutMs. If the
+   * context is changed and built again meanwhile, it waits for the newest one's: this one's will never be held.
+   *
+   * The first call says who the user is, and having no user key is being anonymous.
+   *
+   * @throws UserChangedError if the user key is another one than the first call's: another user needs a new config.
+   * The context goes back to the one last built, and nothing is requested
+   */
   async build(): Promise<ClientContext> {
+    if (this._configClosed) return this;
+    this.checkUser();
+
+    const build = ++this._builds;
+    const finished = new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this._waiting.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ServerEvalFeatureContext.featuresTimeoutMs);
+      this._waiting.add(done);
+    });
+
+    void this.fetchFeatures().then(() => {
+      if (build === this._builds) this.stopWaiting();
+    });
+
+    await finished;
+    return this;
+  }
+
+  private checkUser(): void {
+    const user = this._userKey || undefined;
+    if (this._built && this._built.user !== user) {
+      this._userKey = this._built.user;
+      this._attributes = new Map(this._built.attributes);
+      throw new UserChangedError();
+    }
+    this._built = { user, attributes: new Map(this._attributes) };
+  }
+
+  /**
+   * What was built had no user yet, rather than an anonymous one, so the next build() says who the user is.
+   *
+   * @internal for the OpenFeature server provider, which starts before any resolution has said
+   */
+  noUserYet(): void {
+    this._built = undefined;
+  }
+
+  private async fetchFeatures(): Promise<void> {
     try {
       const newHeader = xFeatureHubHeader(this.attributes);
+      let followed: Promise<void> | undefined;
 
       if (newHeader !== this._xHeader) {
         this._xHeader = newHeader;
@@ -303,22 +390,26 @@ export class ServerEvalFeatureContext extends BaseClientContext {
           this._currentEdge.close();
           this._currentEdge = undefined;
         }
+
+        followed = this._repository.contextChanged?.(newHeader);
       }
 
       if (this._currentEdge === undefined) {
         this._currentEdge = this._edgeServiceSupplier();
       }
 
-      if (this._currentEdge !== undefined) {
-        await this._currentEdge.contextChange(this._xHeader, this.attributes);
-      }
+      // asked at once, so that an answer for the previous context is not taken for this one's
+      await Promise.all([
+        this._currentEdge?.contextChange(this._xHeader, this.attributes),
+        followed,
+      ]);
+      // a stream is only open by now: its features are still to come
+      await this._currentEdge?.awaitFeatures?.();
     } catch (e) {
       if (e) {
         fhLog.error("Failed to connect to FeatureHHub Edge to refresh context", e);
       }
     }
-
-    return this;
   }
 
   close(): void {
@@ -342,14 +433,27 @@ export class ServerEvalFeatureContext extends BaseClientContext {
 }
 
 export class ClientEvalFeatureContext extends BaseClientContext {
-  constructor(repository: InternalFeatureRepository, edgeService: EdgeService) {
+  private readonly _connection: (() => EdgeService | undefined) | undefined;
+
+  /**
+   * @param repository - holds the features
+   * @param edgeService - the connection there is
+   * @param connection - the connection there is by now, if that one can be replaced; undefined while there is none
+   */
+  constructor(
+    repository: InternalFeatureRepository,
+    edgeService: EdgeService,
+    connection?: () => EdgeService | undefined,
+  ) {
     super(repository);
 
     this._currentEdge = edgeService;
+    this._connection = connection;
   }
 
   async build(): Promise<ClientContext> {
-    this._currentEdge!.poll()
+    this.edgeService()
+      .poll()
       ?.then(() => {})
       .catch(() => {}); // in case it hasn't already been initialized
 
@@ -357,10 +461,11 @@ export class ClientEvalFeatureContext extends BaseClientContext {
   }
 
   close(): void {
-    this._currentEdge!.close();
+    this.edgeService().close();
   }
 
   edgeService(): EdgeService {
+    this._currentEdge = this._connection?.() ?? this._currentEdge;
     return this._currentEdge!;
   }
 

@@ -86,4 +86,11 @@ describe("x-featurehub header and contextSha", () => {
   it("is 64 lowercase hex characters otherwise", async () => {
     expect(await contextSha("userkey=orm")).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  // featurehub-protocol.yaml 1.3.0: fhubWhenActive is withdrawn, and a key of that name is an ordinary one
+  it("sends a context key named fhubWhenActive like any other", () => {
+    expect(xFeatureHubHeader({ userkey: "orm", fhubWhenActive: "isaan" })).toBe(
+      "fhubWhenActive=isaan,userkey=orm",
+    );
+  });
 });

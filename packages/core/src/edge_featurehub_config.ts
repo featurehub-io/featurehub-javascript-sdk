@@ -10,6 +10,7 @@ import {
   fhLog,
   InvalidConfigurationError,
   type ReadinessListenerHandle,
+  type ReadOnlyStore,
   validatePollInterval,
 } from "./feature_hub_config";
 import type { FeatureStateHolder } from "./feature_state";
@@ -23,6 +24,7 @@ import {
 import type { FeatureValueInterceptor } from "./interceptors";
 import type { InternalFeatureRepository } from "./internal_feature_repository";
 import { FeatureHubNetwork } from "./network";
+import { ownParameters, splitUrl } from "./network/request_url";
 import {
   DefaultUsagePlugin,
   isUsageEventWithFeature,
@@ -41,7 +43,7 @@ export const defaultEdgeTypeProviderConfig: {
 };
 
 // the SDK's own query parameters, which a host's query string may not repeat
-const sdkQueryParameters = ["apikey", "contextsha", "sdk_version", "xfeaturehub"];
+const sdkQueryParameters = ["apiKey", "contextSha", "sdk_version", "xfeaturehub"];
 
 // this is an async plugin so the process of polling will become async
 class PassiveRestUsagePlugin extends DefaultUsagePlugin {
@@ -53,13 +55,7 @@ class PassiveRestUsagePlugin extends DefaultUsagePlugin {
   }
 
   send(event: UsageEvent): void {
-    if (
-      isUsageEventWithFeature(event) &&
-      this._config.edgeType === EdgeType.REST_PASSIVE &&
-      this._config.edgeConnected
-    ) {
-      this._config.edgePollFromUsage();
-    }
+    if (isUsageEventWithFeature(event)) this._config.refreshFromRead();
   }
 }
 
@@ -85,14 +81,9 @@ class NoopEdgeService implements EdgeService {
 
 const noopEdgeServiceProvider: EdgeServiceProvider = () => new NoopEdgeService();
 
-// a host query parameter's name, decoded; one that is not valid percent-encoding is compared as written
-function queryName(parameter: string): string {
-  const name = parameter.split("=")[0]!;
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    return name;
-  }
+export interface EdgeFeatureHubConfigOptions {
+  /** get the features from a shared store alone: see {@link EdgeFeatureHubConfig.readOnly} */
+  readOnly?: boolean;
 }
 
 export class EdgeFeatureHubConfig implements FeatureHubConfig {
@@ -106,7 +97,11 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private readonly _url: string;
   private _repository: InternalFeatureRepository | undefined;
   private _edgeService: EdgeServiceProvider | undefined;
+  // the edge service provider was given to us
+  private _ownEdgeService = false;
   private _edgeServices: Array<EdgeService> = [];
+  // closed, and to be told once there is another in their place
+  private _closedEdgeServices: Array<EdgeService> = [];
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -114,6 +109,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _timeout: number | undefined = undefined;
   private _edgeType: EdgeType = EdgeType.STREAMING;
   private readonly _noopMode: boolean;
+  private readonly _readOnly: boolean;
+  private readonly _readOnlyStores: Array<ReadOnlyStore> = [];
 
   private _isClosed = false;
   private _extraHeaders: ExtraHeaders | undefined;
@@ -121,7 +118,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private static _singleton: EdgeFeatureHubConfig | undefined;
 
   public static config(url?: string, apiKey?: string): EdgeFeatureHubConfig {
-    if (EdgeFeatureHubConfig._singleton) {
+    if (EdgeFeatureHubConfig._singleton && !EdgeFeatureHubConfig._singleton.isClosed) {
       if (
         EdgeFeatureHubConfig._singleton._originalUrl == (url ?? "") &&
         EdgeFeatureHubConfig._singleton._apiKey == (apiKey ?? "")
@@ -137,9 +134,56 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return EdgeFeatureHubConfig._singleton;
   }
 
-  constructor(host?: string, apiKey?: string) {
+  /**
+   * A config whose features come from a shared store alone, such as Redis (feature-store.yaml read_only): it never
+   * connects to FeatureHub, and the store is only read. Something else has to keep the store up to date. Create the
+   * store with this config before using it.
+   *
+   * @param apiKey - a client-evaluated API key (one containing a *). It names the environment, and is sent nowhere
+   * @throws InvalidConfigurationError if there is no API key, or it is a server-evaluated one
+   */
+  public static readOnly(apiKey?: string): EdgeFeatureHubConfig {
+    return new EdgeFeatureHubConfig(undefined, apiKey, { readOnly: true });
+  }
+
+  constructor(host?: string, apiKey?: string, options?: EdgeFeatureHubConfigOptions) {
     this._edgeType = defaultEdgeTypeProviderConfig.defaultEdgeProvider;
     this._timeout = defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds;
+    this._readOnly = options?.readOnly === true;
+
+    if (this._readOnly) {
+      if (!apiKey) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs an API key, as it names the environment whose features are in the store",
+        );
+      }
+      if (!apiKey.includes("*")) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs a client-evaluated API key (one containing a *): the features of a " +
+            "server-evaluated one are for a single context, so they cannot be shared in a store",
+        );
+      }
+      const parts = apiKey.split("/");
+      if (parts.length < 2 || !(parts.length === 2 ? parts[0] : parts[1])) {
+        throw new InvalidConfigurationError(
+          "read-only mode needs an API key that names its environment (<environment id>/<key>), as the store's " +
+            "features are kept by environment",
+        );
+      }
+
+      // whatever host was given is not used
+      this._noopMode = false;
+      this._apiKey = apiKey;
+      this._apiKeys = [apiKey];
+      this._clientEval = true;
+      this._originalUrl = "";
+      this._host = "";
+      this._hostQuery = "";
+      this._url = "";
+
+      fhLog.trace("creating new featurehub config in read-only mode (features come from a store).");
+      return;
+    }
 
     if (!host || !apiKey) {
       this._noopMode = true;
@@ -159,19 +203,16 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._apiKey = apiKey;
     this._originalUrl = host;
 
-    // a host that already carries a query string keeps it, ahead of the SDK's parameters, which it may not
-    // repeat (featurehub-protocol.yaml featurehub_edge.query_parameters.host_query)
-    const queryAt = host.indexOf("?");
-    this._host = queryAt === -1 ? host : host.substring(0, queryAt);
-    this._hostQuery =
-      queryAt === -1
-        ? ""
-        : host
-            .substring(queryAt + 1)
-            .split("&")
-            .filter((p) => p.length > 0)
-            .filter((p) => !sdkQueryParameters.includes(queryName(p).toLowerCase()))
-            .join("&");
+    // featurehub-protocol.yaml featurehub_edge.request_url: a host that already carries a query string keeps it,
+    // ahead of the SDK's parameters, which it may not repeat
+    const [base, query] = splitUrl(host);
+    this._host = base.replace(/\/+$/, "");
+    // a host may be given with its /features, but a server can also be named features
+    if (this._host.endsWith("/features") && !this._host.endsWith("://features")) {
+      this._host = this._host.slice(0, -"/features".length).replace(/\/+$/, "");
+    }
+    this._host += "/";
+    this._hostQuery = ownParameters(query, sdkQueryParameters).join("&");
 
     fhLog.trace(
       `creating new featurehub config with edge type ${this._edgeType} and timeout ${this._timeout}.`,
@@ -180,14 +221,6 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._apiKeys = [apiKey];
 
     this._clientEval = this._apiKey.includes("*");
-
-    if (!this._host.endsWith("/")) {
-      this._host += "/";
-    }
-
-    if (this._host.endsWith("/features/")) {
-      this._host = this._host.substring(0, this._host.length - ("/features/".length - 1));
-    }
 
     this._url = this._host + "features/" + this._apiKey;
   }
@@ -223,10 +256,15 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       );
     }
 
-    return this.newContext().feature(name);
+    return this.sharedContext(this.repository(), this.edgeServiceProvider()).feature(name);
   }
 
   public apiKey(apiKey: string): FeatureHubConfig {
+    if (this._readOnly) {
+      throw new InvalidConfigurationError(
+        "read-only mode takes one API key, as the store holds one environment's features",
+      );
+    }
     this._apiKeys.push(apiKey);
     return this;
   }
@@ -241,6 +279,25 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
   getHost(): string {
     return this._host;
+  }
+
+  get sendsContext(): boolean {
+    // with no connection the features come from stores, unless there is a transport of the application's own
+    return !this._clientEval && (!this._noopMode || this._ownEdgeService);
+  }
+
+  get pollsOnce(): boolean {
+    const interval = this._timeout ?? defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds;
+    return this._edgeType !== EdgeType.STREAMING && interval === 0;
+  }
+
+  get isReadOnly(): boolean {
+    return this._readOnly;
+  }
+
+  addReadOnlyStore(store: ReadOnlyStore): void {
+    if (this._isClosed) throw new ConfigurationClosedError("addReadOnlyStore");
+    this._readOnlyStores.push(store);
   }
 
   hostQuery(): string {
@@ -266,18 +323,35 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     repository = repository || this.repository();
     edgeService = edgeService || this.edgeServiceProvider();
 
-    if (this._clientEval) {
+    // with no connection the features come from stores, and are evaluated here for any number of users
+    // (featurehub-protocol.yaml providers.local_evaluation_rule)
+    if (this._clientEval || edgeService === noopEdgeServiceProvider) {
       return new ClientEvalFeatureContext(
         repository,
         this.getOrCreateEdgeService(edgeService, repository),
+        () => this._edgeServices[0],
       );
     }
 
+    const context = this.sharedContext(repository, edgeService);
+    // featurehub-protocol.yaml transport.replaced_connection.carry_on: building it makes a connection in place of the
+    // one that was closed, for every context the application has
+    if (this._edgeServices.length === 0 && this._closedEdgeServices.length > 0) {
+      context.connectionClosed();
+    }
+    return context;
+  }
+
+  /** the one context there is with a server-evaluated key */
+  private sharedContext(
+    repository: InternalFeatureRepository,
+    edgeService: EdgeServiceProvider,
+  ): ServerEvalFeatureContext {
     // if they are using a server evaluated key, then we don't change the context, we tell the context about the
     // updated context and it refreshes the existing connection.
     if (!this._clientContext) {
       this._clientContext = new ServerEvalFeatureContext(repository, () =>
-        this.getOrCreateEdgeService(edgeService!, repository),
+        this.getOrCreateEdgeService(edgeService, repository),
       );
     }
 
@@ -291,9 +365,24 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._edgeServices.length > 0;
   }
 
+  /** With passive polling, a feature being read is what asks FeatureHub for features, once they are out of date */
+  refreshFromRead(): void {
+    if (this.edgeType === EdgeType.REST_PASSIVE && this.edgeConnected) {
+      this.edgePollFromUsage();
+    }
+  }
+
   public edgePollFromUsage() {
-    if (this._isClosed) return;
-    this._edgeServices.forEach((e) => e.poll(true));
+    // once FeatureHub has rejected the connection, which was logged then, nothing more is requested
+    if (this._isClosed || this.connectionFailed) return;
+    // nothing awaits this: unhandled, a failed refresh would end a Node process. The features held are still used
+    this._edgeServices.forEach(async (e) => {
+      try {
+        await e.poll(true);
+      } catch (failure) {
+        fhLog.error("a refresh failed, using the features held", failure);
+      }
+    });
   }
 
   private getOrCreateEdgeService(
@@ -311,15 +400,26 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     edgeServSupplier: EdgeServiceProvider,
     repository?: InternalFeatureRepository,
   ): EdgeService {
-    const es = edgeServSupplier(
-      repository || this.repository(),
-      this,
-      this._edgeType,
-      this.pollInterval(),
-    );
+    if (this._readOnly && this._readOnlyStores.length === 0) {
+      throw new InvalidConfigurationError(
+        "read-only mode needs a shared store, such as featurehub-store-redis: create it with this config first",
+      );
+    }
+
+    // read-only mode never connects, whatever the connection mode and its interval are
+    const es = this._readOnly
+      ? new NoopEdgeService()
+      : edgeServSupplier(
+          repository || this.repository(),
+          this,
+          this._edgeType,
+          this.pollInterval(),
+        );
 
     this._initialized = true;
 
+    this._closedEdgeServices.forEach((closed) => closed.replaced?.());
+    this._closedEdgeServices = [];
     this._edgeServices.push(es);
     return es;
   }
@@ -362,6 +462,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     edges.forEach((es) => {
       es.close();
     });
+    this._closedEdgeServices.push(...edges);
   }
 
   forceClose(): void {
@@ -369,8 +470,12 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this.closeEdge();
     this._initialized = false;
     this._isClosed = true;
+    this._clientContext?.configClosed();
     this._usageAdapter?.close();
     this._usageAdapter = undefined;
+    // they do not follow the repository, so it does not close them
+    this._readOnlyStores.forEach((store) => store.close());
+    this._readOnlyStores.length = 0;
     this._repository?.close();
     this._repository = undefined;
     this._clientContext = undefined;
@@ -388,6 +493,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._initialized;
   }
 
+  private _firstRequestFailed = false;
+
   init(): FeatureHubConfig {
     if (this._isClosed) return this;
     if (!this._initialized) {
@@ -397,19 +504,29 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       // ensure the edge service provider exists
       this.getOrCreateEdgeService(this.edgeServiceProvider())
         .poll()
-        .catch((e) => fhLog.error(`Failed to connect to FeatureHub Edge ${e}`));
+        .catch((e) => {
+          this._firstRequestFailed = true;
+          fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
+        });
     }
 
     return this;
   }
 
-  async waitForReady(timeoutMs = 10000): Promise<Readyness> {
+  prepareConnection(): void {
+    if (this._isClosed || this._initialized) return;
+    this.repository();
+    this.getOrCreateEdgeService(this.edgeServiceProvider());
+  }
+
+  async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
     this.init();
 
     const deadline = Date.now() + timeoutMs;
 
     while (this.readiness !== Readyness.Ready) {
-      if (Date.now() >= deadline) break;
+      if (this._isClosed || Date.now() >= deadline) break;
+      if (endIfOnlyRequestFails && this._firstRequestFailed && this.pollsOnce) break;
       // nothing will make it ready: it failed before any features, or it holds the last features it will get
       if (this.readiness === Readyness.Failed) break;
       if (
@@ -419,16 +536,39 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       ) {
         break;
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      await this.readinessMayHaveChanged(Math.min(200, deadline - Date.now()));
     }
 
     return this.readiness;
+  }
+
+  /** resolves once readiness changes or the connection stops, or after the time given */
+  private readinessMayHaveChanged(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const repository = this._isClosed ? undefined : this.repository();
+      const done = () => {
+        clearTimeout(timer);
+        repository?.removeReadinessListener(onReadiness);
+        repository?.removeConnectionEventListener(done);
+        resolve();
+      };
+      // a listener is told the readiness there is as it is added, and that is not a change
+      let added = false;
+      const onReadiness = () => {
+        if (added) done();
+      };
+      const timer = setTimeout(done, ms);
+      repository?.addReadinessListener(onReadiness);
+      added = true;
+      repository?.addConnectionEventListener(done);
+    });
   }
 
   edgeServiceProvider(edgeServ?: EdgeServiceProvider): EdgeServiceProvider {
     if (this._isClosed) throw new ConfigurationClosedError("edgeServiceProvider");
     if (edgeServ != null) {
       this._edgeService = edgeServ;
+      this._ownEdgeService = true;
     } else if (this._edgeService == null) {
       this._edgeService = this._noopMode
         ? noopEdgeServiceProvider
@@ -467,6 +607,9 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       this._usageAdapter = new UsageAdapter(this._repository);
       this._usageAdapter.registerPlugin(new PassiveRestUsagePlugin(this));
       this._usageAdapterRepository = this._repository;
+      // later, as usage is told, so that the read does not wait
+      this._repository.absentFeatureRead = () =>
+        void Promise.resolve().then(() => this.refreshFromRead());
     }
 
     return this._repository;
@@ -477,6 +620,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   featureUrl(): string {
+    if (this._readOnly) return "";
+
     if (this.edgeType === EdgeType.STREAMING) {
       return this._hostQuery ? `${this._url}?${this._hostQuery}` : this._url;
     }

@@ -4,14 +4,16 @@ import {
   EdgeFeatureHubConfig,
   type EdgeService,
   EdgeType,
+  FeatureHubEventSourceClient,
   type FeatureRolloutStrategy,
   type FeatureState,
   FeatureValueType,
   type InternalFeatureRepository,
+  setTestPolling,
   SSEResultState,
   type UsageEvent,
 } from "featurehub-javascript-node-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FeatureHubProvider } from "../provider";
 
@@ -88,18 +90,22 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 let domainCount = 0;
 
-function setup(answers: Record<string, Answer>) {
+function setup(answers: Record<string, Answer>, waitForReadyMs = 1000) {
   const domain = `kwong-pastry-${++domainCount}`;
   let config: EdgeFeatureHubConfig | undefined;
+  let edge: ScriptedEdge | undefined;
 
   const provider = new FeatureHubProvider({
     host: "http://localhost:8085",
     // server-evaluated: each OpenFeature context is a context change in the repository
     apiKey: "default/env-ling/lingorm",
-    waitForReadyMs: 1000,
+    waitForReadyMs,
     configFactory: (options) => {
       config = new EdgeFeatureHubConfig(options.host, options.apiKey);
-      config.edgeServiceProvider((repo) => new ScriptedEdge(repo, answers));
+      config.edgeServiceProvider((repo) => {
+        edge = new ScriptedEdge(repo, answers);
+        return edge;
+      });
       return config;
     },
   });
@@ -129,6 +135,7 @@ function setup(answers: Record<string, Answer>) {
     changed,
     repo: () => config!.repository(),
     config: () => config,
+    requests: () => edge!.headers,
     start: () => OpenFeature.setProviderAndWait(domain, provider),
   };
 }
@@ -184,46 +191,116 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     expect(t.events).toEqual([ProviderEvents.Ready, ProviderEvents.Stale]);
     // the features held are the empty context's, not orm's
     expect(details.value).toBe("chago");
-    expect(details.errorCode).toBe(ErrorCode.GENERAL);
-    expect(details.errorMessage).toContain("could not fetch the features for the new context");
+    expect(details.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(details.errorMessage).toContain("has stopped sending features");
 
     // nor on a later resolution for the same context
     const again = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
     expect(again.value).toBe("chago");
-    expect(again.errorCode).toBe(ErrorCode.GENERAL);
+    expect(again.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
   });
 
-  it("refuses a different context while another context's resolution is in progress", async () => {
+  it("has one active context: a resolution for another waits its turn, then gets its own features", async () => {
     let answer: (value?: unknown) => void = () => {};
     const after = new Promise((resolve) => (answer = resolve));
     const t = setup({
       "": [feature("kwong_pastry", "omu&co")],
-      "userkey=lingling": { features: [feature("kwong_pastry", "always wonder")], after },
-      "userkey=orm": [feature("kwong_pastry", "keep silent")],
+      "plan=free": { features: [feature("kwong_pastry", "always wonder")], after },
+      "plan=paid": [feature("kwong_pastry", "keep silent")],
     });
     await t.start();
+    const read = (plan?: string) =>
+      t.client.getStringDetails("kwong_pastry", "chago", plan ? { plan } : {});
 
-    const lingling = t.client.getStringDetails("kwong_pastry", "chago", {
-      targetingKey: "lingling",
-    });
-    const sameContext = t.client.getStringDetails("kwong_pastry", "chago", {
-      targetingKey: "lingling",
-    });
+    // even the context whose features are still held waits, once a change has started
+    const reads = [read("free"), read("paid"), read("free"), read()];
     await tick();
-    const orm = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
-
-    expect(orm.value).toBe("chago");
-    expect(orm.errorCode).toBe(ErrorCode.INVALID_CONTEXT);
-    expect(orm.errorMessage).toContain("server-evaluated");
+    expect(t.requests()).toEqual(["", "plan=free"]);
 
     answer();
-    expect((await lingling).value).toBe("always wonder");
-    expect((await sameContext).value).toBe("always wonder");
+    const results = await Promise.all(reads);
 
-    // once nothing is in progress, the context may change
-    const later = await t.client.getStringDetails("kwong_pastry", "chago", { targetingKey: "orm" });
-    expect(later.value).toBe("keep silent");
-    expect(later.errorCode).toBeUndefined();
+    expect(results.map((d) => d.value)).toEqual([
+      "always wonder",
+      "keep silent",
+      "always wonder",
+      "omu&co",
+    ]);
+    expect(results.every((d) => d.errorCode === undefined)).toBe(true);
+  });
+
+  it("is not ready for a context whose features are late, and never gives them to another context", async () => {
+    let answer: (value?: unknown) => void = () => {};
+    const after = new Promise((resolve) => (answer = resolve));
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "plan=free": [feature("kwong_pastry", "always wonder")],
+        "plan=paid": { features: [feature("kwong_pastry", "keep silent", 2)], after },
+      },
+      100,
+    );
+    await t.start();
+    const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
+
+    expect((await read("free")).value).toBe("always wonder");
+    expect(await read("paid")).toMatchObject({
+      value: "chago",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    // waited for again, but not asked for again
+    expect((await read("paid")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(t.requests()).toEqual(["", "plan=free", "plan=paid"]);
+
+    answer();
+    await tick();
+    expect((await read("paid")).value).toBe("keep silent");
+    expect(t.requests()).toHaveLength(3);
+
+    // the features held are for paid now, so those for free are fetched
+    await read("free");
+    expect(t.requests().at(-1)).toBe("plan=free");
+  });
+
+  it("waits at most waitForReadyMs, its turn included, and does not change the context for nobody", async () => {
+    const never = new Promise(() => {});
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "plan=free": { features: [], after: never },
+        "plan=paid": { features: [], after: never },
+        "plan=trial": { features: [], after: never },
+      },
+      200,
+    );
+    await t.start();
+
+    const started = Date.now();
+    const results = await Promise.all(
+      ["free", "paid", "trial"].map((plan) =>
+        t.client.getStringDetails("kwong_pastry", "chago", { plan }),
+      ),
+    );
+
+    expect(results.every((d) => d.errorCode === ErrorCode.PROVIDER_NOT_READY)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(550);
+    expect(t.requests()).not.toContain("plan=trial");
+  });
+
+  it("serves only the context whose features it holds once the connection has stopped", async () => {
+    const t = setup({
+      "": [feature("kwong_pastry", "omu&co")],
+      "plan=free": [feature("kwong_pastry", "always wonder")],
+    });
+    await t.start();
+    const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
+    await read("free");
+
+    t.repo().notify(SSEResultState.Failure, null, "test");
+
+    expect((await read("paid")).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect((await read("free")).value).toBe("always wonder");
+    expect(t.requests()).toEqual(["", "plan=free"]);
   });
 
   it("fails initialisation on an initial context it cannot send, leaving no connection behind", async () => {
@@ -598,5 +675,343 @@ describe("FeatureHubProvider configuration and tracking", () => {
 
       expect(() => provider.track("always-wonder", { targetingKey: "orm" }, {})).not.toThrow();
     });
+  });
+});
+
+// featurehub-protocol.yaml providers.initialisation.after_a_timeout
+describe("passive polling whose first request failed", () => {
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await OpenFeature.clearProviders();
+  });
+
+  it.each(["default/env-ling/cli*ent", "default/env-ling/server"])(
+    "asks again when a flag is read, and becomes ready (%s)",
+    async (apiKey) => {
+      let up = false;
+      let requests = 0;
+      vi.stubGlobal("fetch", async () => {
+        requests++;
+        if (!up) return new Response("", { status: 503 });
+        const features = [
+          { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value: "durian", l: false },
+        ];
+        return new Response(JSON.stringify([{ id: "env-ling", features }]));
+      });
+      const provider = new FeatureHubProvider({
+        host: "http://localhost:8085",
+        apiKey,
+        cacheTimeToLiveMs: 5000,
+        waitForReadyMs: 20,
+      });
+      const now = vi.spyOn(Date, "now");
+      const domain = `passive-${apiKey}`;
+      const client = OpenFeature.getClient(domain);
+      try {
+        await expect(OpenFeature.setProviderAndWait(domain, provider)).rejects.toThrow();
+        up = true;
+        const failed = requests;
+        await client.getStringValue("kwong_pastry", "chago");
+        expect(requests).toBe(failed); // not before the interval has passed
+
+        const later = Date.now() + 6000;
+        now.mockImplementation(() => later);
+        expect(await client.getStringValue("kwong_pastry", "chago")).toBe("chago");
+        await vi.waitFor(() => expect(client.providerStatus).toBe(ProviderStatus.READY));
+        expect(requests).toBe(failed + 1);
+        expect(await client.getStringValue("kwong_pastry", "chago")).toBe("durian");
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
+});
+
+// featurehub-protocol.yaml polling_transport.passive_polling.awaiting_features
+describe("a resolution waiting for the features of the user's new plan", () => {
+  const free = { targetingKey: "ling", plan: "free" };
+  const paid = { targetingKey: "ling", plan: "paid" };
+  let answer: () => Response;
+  let requests = 0;
+  const features = (value: string) => () =>
+    new Response(
+      JSON.stringify([
+        {
+          id: "env-ling",
+          features: [{ id: "1", key: "kwong_pastry", version: 1, type: "STRING", value, l: false }],
+        },
+      ]),
+    );
+
+  const start = async (options: object) => {
+    requests = 0;
+    answer = features("mango");
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      return answer();
+    });
+    setTestPolling(true);
+    const provider = new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server",
+      ...options,
+    });
+    await provider.initialize(free);
+    const read = (context: object) =>
+      provider.resolveStringEvaluation("kwong_pastry", "chago", context as never, console);
+    expect((await read(free)).value).toBe("mango");
+    answer = () => new Response("", { status: 503 });
+    return { provider, read };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setTestPolling(false);
+  });
+
+  it("asks again, at most once an interval, when passive polling fails", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 1200, waitForReadyMs: 8000 });
+    const before = requests;
+    const waiting = read(paid);
+    await new Promise((r) => setTimeout(r, 1100));
+    expect(requests).toBe(before + 1);
+    answer = features("durian");
+    expect(await waiting).toMatchObject({ value: "durian" });
+    expect(requests).toBe(before + 2);
+    await provider.onClose();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 0 }],
+    ["active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])(
+    "ends once the only request has failed, with an interval of 0 (%s)",
+    async (_name, options) => {
+      const { provider, read } = await start({ ...options, waitForReadyMs: 5000 });
+      const started = Date.now();
+      for (let i = 0; i < 2; i++) {
+        expect(await read(paid)).toMatchObject({
+          value: "chago",
+          errorCode: ErrorCode.PROVIDER_NOT_READY,
+        });
+      }
+      expect(Date.now() - started).toBeLessThan(1000);
+      // going back to the plan whose features are held makes the request again
+      answer = features("mango again");
+      expect((await read(free)).value).toMatch(/mango/);
+      await provider.onClose();
+    },
+  );
+
+  it("ends when the provider is closed", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 5000, waitForReadyMs: 5000 });
+    const started = Date.now();
+    const waiting = read(paid);
+    await new Promise((r) => setTimeout(r, 50));
+    await provider.onClose();
+    expect(await waiting).toMatchObject({ errorCode: ErrorCode.PROVIDER_NOT_READY });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  // featurehub-protocol.yaml polling_transport.interval.zero_polls_once: nothing asks again
+  it.each([
+    ["server", "passive", { cacheTimeToLiveMs: 0 }],
+    ["server", "active", { transport: "polling" as const, pollIntervalMs: 0 }],
+    ["client*key", "passive", { cacheTimeToLiveMs: 0 }],
+    ["client*key", "active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])(
+    "fails to initialise once the only request has failed, with an interval of 0 (%s, %s)",
+    async (key, _mode, options) => {
+      vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+      setTestPolling(true);
+      const provider = new FeatureHubProvider({
+        host: "http://localhost:8085",
+        apiKey: `default/env-ling/${key}`,
+        waitForReadyMs: 3000,
+        ...options,
+      });
+      const started = Date.now();
+      await expect(provider.initialize(free)).rejects.toThrow("only request");
+      expect(Date.now() - started).toBeLessThan(1000);
+      await provider.onClose();
+    },
+  );
+
+  it("can wait without a time limit", async () => {
+    const { provider, read } = await start({ cacheTimeToLiveMs: 600, waitForReadyMs: Infinity });
+    const waiting = read(paid);
+    setTimeout(() => (answer = features("durian")), 200);
+    expect(await waiting).toMatchObject({ value: "durian" });
+    await provider.onClose();
+  });
+});
+
+// featurehub-protocol.yaml single_context.one_user
+describe("a server-evaluated key is for one user", () => {
+  const plan = (value: string, user?: string) => ({
+    plan: value,
+    ...(user === undefined ? {} : { targetingKey: user }),
+  });
+  const answers = {
+    "": [feature("kwong_pastry", "for nobody yet")],
+    "plan=free,userkey=orm": [feature("kwong_pastry", "for orm")],
+    "plan=free,userkey=ling": [feature("kwong_pastry", "for free")],
+    "plan=paid,userkey=ling": [feature("kwong_pastry", "for paid")],
+    "plan=free": [feature("kwong_pastry", "for anonymous")],
+  };
+
+  afterEach(async () => {
+    await OpenFeature.clearProviders();
+  });
+
+  it("refuses another user, and affects nothing else", async () => {
+    const t = setup(answers);
+    await t.start();
+    const read = (value: string, user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan(value, user));
+
+    // the first resolution says who the user is
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
+    for (const other of ["orm", undefined]) {
+      const refused = await read("free", other);
+      expect(refused).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+      expect(refused.errorMessage).toMatch(/create a new one/);
+      expect(refused.errorMessage).not.toMatch(/ling|orm/);
+    }
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
+    expect(await read("paid", "ling")).toMatchObject({ value: "for paid" });
+    expect(t.requests()).toEqual(["", "plan=free,userkey=ling", "plan=paid,userkey=ling"]);
+    expect(t.client.providerStatus).toBe(ProviderStatus.READY);
+  });
+
+  it("refuses a sign-in after an anonymous first resolution", async () => {
+    const t = setup(answers);
+    await t.start();
+    const read = (user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan("free", user));
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+    expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+  });
+
+  it("takes the user of a resolution that fails, as its features have not come", async () => {
+    const t = setup({ ...answers, "": { features: [], after: new Promise(() => {}) } }, 50);
+    await expect(t.start()).rejects.toThrow("did not become ready");
+    const read = (user?: string) =>
+      t.client.getStringDetails("kwong_pastry", "tofu", plan("free", user));
+    expect(await read()).toMatchObject({ errorCode: ErrorCode.PROVIDER_NOT_READY });
+    t.repo().notify(SSEResultState.Features, [feature("kwong_pastry", "for nobody yet")], "test");
+    expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+  });
+
+  it("refuses another user than the one it was initialised with", async () => {
+    const t = setup(answers);
+    await t.provider.initialize(plan("free", "ling"));
+    await expect(
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", "orm"), console),
+    ).resolves.toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+    await t.provider.onClose();
+  });
+
+  it("is for another user once it is closed and initialised again", async () => {
+    const t = setup(answers);
+    await t.provider.initialize(plan("free", "orm"));
+    await t.provider.onClose();
+    await t.provider.initialize(plan("free", "ling"));
+    await expect(
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("paid", "ling"), console),
+    ).resolves.toMatchObject({ value: "for paid" });
+    await t.provider.onClose();
+  });
+});
+
+// featurehub-protocol.yaml providers.initialisation.first_request
+describe("the first request with a server-evaluated key", () => {
+  const lings = { targetingKey: "ling", plan: "free" };
+  const provider = (options: object) =>
+    new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server",
+      waitForReadyMs: 2000,
+      ...options,
+    });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 60000 }],
+    ["passive, once", { cacheTimeToLiveMs: 0 }],
+    ["active", { pollIntervalMs: 60000 }],
+    ["active, once", { pollIntervalMs: 0 }],
+  ])("is the only one, and has the user's context (%s)", async (_mode, options) => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      expect(url).not.toContain("contextSha=0&");
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider(options);
+    await p.initialize(lings);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
+  it("is not made by a flag read before initialisation", async () => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider({ cacheTimeToLiveMs: 60000 });
+    expect(await p.resolveStringEvaluation("tofu", "juad", lings, console)).toMatchObject({
+      value: "juad",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([]);
+    await p.initialize(lings);
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
+  it("is the only stream", async () => {
+    const opened: string[] = [];
+    const original = FeatureHubEventSourceClient.eventSourceProvider;
+    FeatureHubEventSourceClient.eventSourceProvider = (url) => {
+      opened.push(url);
+      return {
+        addEventListener: (name: string, listener: (e: unknown) => void) => {
+          if (name === "features") setTimeout(() => listener({ data: "[]", lastEventId: "" }), 20);
+        },
+        close: () => {},
+      } as never;
+    };
+    try {
+      const p = provider({ transport: "streaming" });
+      await p.initialize(lings);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).not.toContain("contextSha=0&");
+      await p.onClose();
+    } finally {
+      FeatureHubEventSourceClient.eventSourceProvider = original;
+    }
+  });
+
+  it("is not made with an invalid configuration, which fails initialisation", async () => {
+    const p = provider({
+      configFactory: () => {
+        const config = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/server");
+        config.edgeServiceProvider(() => {
+          throw new Error("fwend is missing");
+        });
+        return config;
+      },
+    });
+    await expect(p.initialize(lings)).rejects.toThrow("fwend is missing");
+    await p.onClose();
   });
 });

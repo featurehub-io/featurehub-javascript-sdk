@@ -153,82 +153,32 @@ describe("encoding.etag.test_vectors", () => {
   const SHA_EMPTY = "2eb34db18f7d62cee6c8dd3aa234034598a667982b8d9831bee7bba2c4c33852";
   const SHA_DELIVERED = "e17b012d96433267fa3dc02316845226adbdb7d82bcb69f987617f178be3f482";
 
-  const whenActive = [
-    {
-      id: "s1",
-      value: "green",
-      attributes: [attr("fhubWhenActive", T.Datetime, C.GreaterEquals, ["2026-12-01T09:00:00Z"])],
-    },
-  ];
-
+  // encoding.etag: "<sha>" for both forms, with no clock part (feature-snapshot-protocol.yaml 2.1.0)
   it.each([
-    [{ country: "nz" }, false, "2026-12-01T08:59:59Z", `"${SHA_NZ}_t0"`],
-    [{ country: "nz" }, false, "2026-12-01T09:00:00Z", `"${SHA_NZ}_t1"`],
-    [{ country: "nz" }, false, "2026-12-01T09:00:00.999Z", `"${SHA_NZ}_t1"`],
-    [{ country: "nz" }, false, "2026-12-01T09:00:01Z", `"${SHA_NZ}_t2"`],
-    [
-      { country: "nz", fhubWhenActive: "2020-01-01T00:00:00Z" },
-      false,
-      "2026-12-01T08:59:59Z",
-      `"${SHA_NZ}_t0"`,
-    ],
-    [{ country: "nz" }, false, "2027-01-01T00:00:00Z", `"${SHA_NZ}_t2"`],
-    [{}, false, "2026-12-01T09:00:00Z", `"${SHA_EMPTY}_t1"`],
-    [{}, true, "2026-12-01T09:00:00Z", `"${SHA_DELIVERED}"`],
-  ])(
-    "fhubWhenActive: %j (strategies %s) at %s",
-    async (context, includeStrategies, clock, etag) => {
-      const { store } = await storeWith([f1(whenActive), f2]);
-      const request = { context, includeStrategies, now: at(clock) };
+    [{ country: "nz" }, false, `"${SHA_NZ}"`],
+    [{}, false, `"${SHA_EMPTY}"`],
+    [{}, true, `"${SHA_DELIVERED}"`],
+  ])("%j (strategies %s) is %s", async (context, includeStrategies, etag) => {
+    const { store } = await storeWith([f1(), f2]);
+    const request = { context, includeStrategies };
 
-      expect(store.etag(request)).toBe(etag);
-      expect(store.featureSnapshot(request).etag).toBe(etag);
-    },
-  );
+    expect(store.etag(request)).toBe(etag);
+    expect(store.featureSnapshot(request).etag).toBe(etag);
+  });
 
-  it.each([
-    ["2026-11-30T23:59:59Z", `"${SHA_NZ}_t0"`],
-    ["2026-12-01T09:00:00.999Z", `"${SHA_NZ}_t2"`],
-    ["2026-12-02T00:00:00Z", `"${SHA_NZ}_t4"`],
-  ])("DATE and DATETIME attributes at %s", async (clock, etag) => {
+  // encoding.etag.not_time_aware: the time a DATE or DATETIME attribute is compared with changes the value,
+  // never the ETag
+  it("does not change as time passes", async () => {
     const { store } = await storeWith([
       f1([
         {
           id: "s1",
           value: "green",
-          attributes: [
-            attr("launch", T.Date, C.Greater, ["2026-12-01"]),
-            attr("expires", T.Datetime, C.Less, ["2026-12-01T09:00:00Z"]),
-          ],
+          attributes: [attr("launch", T.Datetime, C.GreaterEquals, ["2026-12-01T09:00:00Z"])],
         },
       ]),
       f2,
     ]);
-
-    expect(store.etag({ context: { country: "nz" }, now: at(clock) })).toBe(etag);
-  });
-
-  it("has no count when the features have no clock boundaries", async () => {
-    const { store } = await storeWith([
-      f1([
-        { id: "nz", value: "green", attributes: [attr("country", T.String, C.Equals, ["nz"])] },
-        {
-          id: "never",
-          value: "gold",
-          attributes: [attr("fhubWhenActive", T.Datetime, C.Includes, ["2026-12-01T09:00:00Z"])],
-        },
-      ]),
-      f2,
-    ]);
-
-    expect(store.etag({ context: { country: "nz" }, now: at("2027-01-01T00:00:00Z") })).toBe(
-      `"${SHA_NZ}"`,
-    );
-  });
-
-  // snapshot-etag-clock: across a boundary the ETag changes, the body's sha does not
-  it("changes the ETag, not the sha, across a boundary", async () => {
-    const { store } = await storeWith([f1(whenActive), f2]);
     const before = store.featureSnapshot({
       context: { country: "nz" },
       now: at("2026-12-01T08:59:59Z"),
@@ -238,23 +188,19 @@ describe("encoding.etag.test_vectors", () => {
       now: at("2026-12-01T09:00:01Z"),
     });
 
-    expect(before.snapshot.sha).toBe(after.snapshot.sha);
-    expect(before.etag).not.toBe(after.etag);
+    expect(before.etag).toBe(`"${SHA_NZ}"`);
+    expect(after.etag).toBe(before.etag);
     expect(before.snapshot.features[0]!.value).toBe("blue");
     expect(after.snapshot.features[0]!.value).toBe("green");
   });
 
-  // snapshot-clock-once
-  it("reads the clock once, and evaluates and counts with that one reading", async () => {
-    const readings = [at("2026-12-01T08:59:59Z"), at("2026-12-01T09:00:01Z")];
-    let reads = 0;
-    const { store } = await storeWith([f1(whenActive), f2], () => readings[reads++]!);
+  // featurehub-protocol.yaml 1.3.0: a context key named fhubWhenActive is an ordinary one, part of the sha
+  it("includes a context key named fhubWhenActive in the sha", async () => {
+    const { store } = await storeWith([f1(), f2]);
 
-    const { snapshot, etag } = store.featureSnapshot({ context: { country: "nz" } });
-
-    expect(reads).toBe(1);
-    expect(etag.endsWith('_t0"')).toBe(true);
-    expect(snapshot.features[0]!.value).toBe("blue");
+    expect(store.etag({ context: { country: "nz", fhubWhenActive: "isaan" } })).not.toBe(
+      `"${SHA_NZ}"`,
+    );
   });
 });
 
@@ -487,40 +433,6 @@ describe("the snapshot handler", () => {
     expect(back.status).toBe(200);
   });
 
-  // conditional-304-clock
-  it("keeps a 304 until the clock passes an fhubWhenActive time", async () => {
-    let now = at("2026-12-01T08:59:59Z");
-    const { store } = await storeWith(
-      [
-        f1([
-          {
-            id: "launch",
-            value: "green",
-            attributes: [
-              attr("fhubWhenActive", T.Datetime, C.GreaterEquals, ["2026-12-01T09:00:00Z"]),
-            ],
-          },
-        ]),
-      ],
-      () => now,
-    );
-    const url = `${await serve(store)}?country=nz`;
-
-    const first = await fetch(url);
-    const etag = first.headers.get("etag")!;
-    const sha = (await snapshotOf(first)).sha;
-
-    expect((await fetch(url, { headers: { "If-None-Match": etag } })).status).toBe(304);
-    // the sha alone is not the ETag
-    expect((await fetch(url, { headers: { "If-None-Match": `"${sha}"` } })).status).toBe(200);
-
-    now = at("2026-12-01T09:00:01Z");
-    const after = await fetch(url, { headers: { "If-None-Match": etag } });
-    expect(after.status).toBe(200);
-    expect(after.headers.get("etag")).not.toBe(etag);
-    expect((await snapshotOf(after)).features[0]!.value).toBe("green");
-  });
-
   it("answers 400 for an invalid context and 503 before the store has features", async () => {
     const store = new FeatureSnapshotStore(newConfig());
     const url = await serve(store);
@@ -573,4 +485,83 @@ describe("the snapshot handler", () => {
       store.featureSnapshot({ context: { country: "nz", userkey: "kornaphat" } }).snapshot.sha,
     );
   });
+});
+
+// feature-snapshot-protocol.yaml server.snapshot_store.attach.refuse_when
+describe("a snapshot store fed by another snapshot server", () => {
+  const start = async (sendContext: boolean) => {
+    const config = featureSnapshotConfig({
+      url: "http://localhost/features",
+      sendContext,
+      intervalMs: 0,
+      fetch: (async () =>
+        new Response(JSON.stringify({ features: [f1()] }))) as unknown as typeof fetch,
+    });
+    const store = new FeatureSnapshotStore(config);
+    await config.context({}).userKey("ling").build();
+    await config.waitForReady(1000);
+    await tick();
+    return store;
+  };
+
+  it("refuses features evaluated for one context, and serves those that are not", async () => {
+    expect((await start(false)).ready).toBe(true);
+    expect((await start(true)).ready).toBe(false);
+  });
+});
+
+// feature-snapshot-protocol.yaml server.snapshot_store.copy.on_update
+it("follows a change of only a feature's lock", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+  const store = new FeatureSnapshotStore(config);
+  config.repository().notify(SSEResultState.Features, [f1()], "test");
+  await tick();
+  config.repository().notify(SSEResultState.Feature, { ...f1(), l: true }, "test");
+  await tick();
+  const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+  expect(snapshot.features[0]!.l).toBe(true);
+});
+
+// snapshot_store.copy: the repository's rules for renamed features, and for a store that is out of date
+it("follows a rename, which neither a late update nor another store undoes", async () => {
+  for (const state of [SSEResultState.Features, SSEResultState.Feature]) {
+    const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+    const store = new FeatureSnapshotStore(config);
+    const send = async (feature: FeatureState, source: string, how = state) => {
+      const data = how === SSEResultState.Features ? [feature] : feature;
+      config.repository().notify(how, data, source);
+      await tick();
+      const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+      return snapshot.features.map((f) => `${f.key}:${f.version}`);
+    };
+    const old = { ...f1(), key: "omu" };
+    const renamed = { ...f1(), key: "omu_co" };
+
+    expect(await send(old, "test", SSEResultState.Features)).toEqual(["omu:2"]);
+    expect(await send(renamed, "test")).toEqual(["omu_co:2"]);
+    expect(await send(old, "redis-store")).toEqual(["omu_co:2"]);
+    expect(await send({ ...old, version: 1 }, "test", SSEResultState.Feature)).toEqual([
+      "omu_co:2",
+    ]);
+    config.close();
+  }
+});
+
+it("follows a change of only a feature's strategies", async () => {
+  const config = new EdgeFeatureHubConfig("http://localhost", "default/ling/orm*kwong");
+  const store = new FeatureSnapshotStore(config);
+  config.repository().notify(SSEResultState.Features, [f1()], "test");
+  await tick();
+  const strategies = [{ id: "s1", percentage: 1000000, value: "taro" }];
+  config.repository().notify(SSEResultState.Feature, f1(strategies), "test");
+  await tick();
+  const { snapshot } = store.featureSnapshot({ includeStrategies: true });
+  expect(snapshot.features[0]!.strategies).toEqual(strategies);
+  config.close();
+});
+
+it("keeps the exports a clock part of the ETag needed", async () => {
+  const { clockBoundaries, snapshotEtag } = await import("../index");
+  expect(clockBoundaries([])).toEqual([]);
+  expect(snapshotEtag("kwong", true, [1], 2)).toBe(snapshotEtag("kwong"));
 });

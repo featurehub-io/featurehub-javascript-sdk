@@ -61,6 +61,20 @@ export class ConfigurationClosedError extends Error {
   }
 }
 
+/**
+ * build() was called for another user on a config with a server-evaluated key, which is for one user only
+ * (featurehub-protocol.yaml providers.context_change.single_context.one_user). The context is as it was before.
+ */
+export class UserChangedError extends Error {
+  constructor() {
+    super(
+      "A server-evaluated API key is for one user, and this config already has its user: to sign in, sign out or " +
+        "change to another user, close this config and create a new one.",
+    );
+    this.name = "UserChangedError";
+  }
+}
+
 /** a configuration the FeatureHub protocol does not allow, such as a poll interval under 5 seconds */
 export class InvalidConfigurationError extends Error {
   constructor(message: string) {
@@ -144,6 +158,11 @@ export function configHostQuery(config: FeatureHubConfig): string {
   return typeof query === "string" ? query : "";
 }
 
+/** A shared store that is the only source of a read-only config's features. */
+export interface ReadOnlyStore {
+  close(): void;
+}
+
 export interface FeatureHubConfig {
   /**
    * indicates the system is ready
@@ -198,6 +217,24 @@ export interface FeatureHubConfig {
   // the query string the host was given with (without the "?"), sent before the SDK's own parameters
   hostQuery?(): string;
 
+  /**
+   * The features' source is told the context and evaluates them for it, so those held are one context's: a
+   * server-evaluated key, or a snapshot server that is sent the context. They must not be shared with others.
+   */
+  readonly sendsContext?: boolean;
+
+  /** Polling with an interval of 0: each context's features are asked for once, and a failed request is not retried. */
+  readonly pollsOnce?: boolean;
+
+  /**
+   * The features come from a shared store alone, which is only read, and there is no connection to FeatureHub
+   * (feature-store.yaml read_only).
+   */
+  readonly isReadOnly?: boolean;
+
+  /** for a shared store to say that it supplies this read-only config's features: it is closed with the config */
+  addReadOnlyStore?(store: ReadOnlyStore): void;
+
   // this is the fully constructed URL depending on if you are using polling or streaming
   featureUrl(): string;
 
@@ -205,12 +242,22 @@ export interface FeatureHubConfig {
   init(): FeatureHubConfig;
 
   /**
+   * Creates the connection, as init() does, but asks for nothing: the first context to be built does, so with a
+   * server-evaluated key no request is made without the user's context.
+   *
+   * @internal for the OpenFeature providers
+   * @throws whatever is wrong with the configuration, which build() only logs
+   */
+  prepareConnection?(): void;
+
+  /**
    * Waits until the repository reaches Ready state, polling every 200ms. Ensures the edge service
    * has had its poll method called. Returns the final Readyness state.
    *
    * @param timeoutMs - maximum time to wait in milliseconds (default: 10000)
+   * @param endIfOnlyRequestFails - with a polling interval of 0, end the wait once the request `init` made has failed
    */
-  waitForReady(timeoutMs?: number): Promise<Readyness>;
+  waitForReady(timeoutMs?: number, endIfOnlyRequestFails?: boolean): Promise<Readyness>;
 
   // close any server connections
   close(): void;

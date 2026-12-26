@@ -13,6 +13,7 @@ async function defaultsWith(env: Record<string, string>) {
   vi.resetModules();
 
   const sdk = await import("../index");
+  new sdk.EdgeFeatureHubConfig("http://localhost", "lingling/kwong/ling*orm");
   return { ...sdk.defaultEdgeTypeProviderConfig, EdgeType: sdk.EdgeType };
 }
 

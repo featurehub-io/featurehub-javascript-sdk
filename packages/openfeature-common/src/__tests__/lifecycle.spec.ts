@@ -124,6 +124,10 @@ class TestProvider extends FeatureHubProviderCore<TestOptions> {
     return this.awaitReady(this.fake.asConfig());
   }
 
+  contextSettled(): void {
+    this.repeatStale();
+  }
+
   resolvable(): boolean {
     return this.ready;
   }
@@ -371,5 +375,131 @@ describe("provider lifecycle across a failed start and a restart", () => {
     // and STALE can be told again
     second.stopConnection("EnvironmentStale");
     expect(provider.events()).toEqual(["PROVIDER_STALE"]);
+  });
+});
+
+describe("a STALE that is still to be told", () => {
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  async function stopped(when: "with the first features" | "before a context change") {
+    const first = new FakeConfig();
+    const provider = new TestProvider(first);
+    provider.start();
+    if (when === "with the first features") {
+      first.stopConnection("ConnectionFailed");
+      await provider.readyUp();
+    } else {
+      await provider.readyUp();
+      first.stopConnection("ConnectionFailed");
+      provider.contextSettled();
+    }
+    provider.emitted.length = 0;
+    return provider;
+  }
+
+  it.each(["with the first features", "before a context change"] as const)(
+    "is told, unless the provider has been started again (stopped %s)",
+    async (when) => {
+      const provider = await stopped(when);
+      await later();
+      expect(provider.events()).toEqual(["PROVIDER_STALE"]);
+
+      const restarted = await stopped(when);
+      await restarted.onClose();
+      restarted.fake = new FakeConfig();
+      restarted.start();
+      await restarted.readyUp();
+      await later();
+      expect(restarted.events()).toEqual([]);
+    },
+  );
+});
+
+// featurehub-protocol.yaml providers.events
+describe("which changes are reported", () => {
+  const pastry = (more: object = {}) =>
+    ({
+      id: "mango",
+      key: "kwong-pastry",
+      version: 3,
+      type: "STRING",
+      value: "tofu",
+      l: false,
+      ...more,
+    }) as FeatureState;
+
+  const started = async (...features: FeatureState[]) => {
+    const fake = new FakeConfig();
+    const provider = new TestProvider(fake);
+    provider.start();
+    await provider.readyUp();
+    fake.listener!.processUpdates(features, "featurehub-edge");
+    return { provider, listener: fake.listener! };
+  };
+
+  it.each([
+    { value: "char-siu" },
+    { l: true },
+    { v: "strategy-ling" },
+    { type: "JSON" },
+    { id: "x" },
+  ])("includes %j with the same version, once", async (change) => {
+    const { provider, listener } = await started(pastry());
+    listener.processUpdates([pastry(change)], "featurehub-edge");
+    listener.processUpdates([pastry(change)], "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it("includes a change of only the strategies, once", async () => {
+    const strategies = (value: string) => [{ id: "s1", percentage: 500000, value }];
+    const { provider, listener } = await started(pastry({ strategies: strategies("durian") }));
+    listener.processUpdate(pastry({ strategies: strategies("taro") }), "featurehub-edge");
+    listener.processUpdates([pastry({ strategies: strategies("taro") })], "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it.each(["processUpdate", "processUpdates"] as const)(
+    "includes both keys of a renamed feature (%s), and not its late updates",
+    async (how) => {
+      const { provider, listener } = await started(pastry());
+      const send = (feature: FeatureState, source: string) =>
+        how === "processUpdate"
+          ? listener.processUpdate(feature, source)
+          : listener.processUpdates([feature], source);
+
+      send(pastry({ key: "omu-co" }), "featurehub-edge");
+      expect(provider.changes().sort()).toEqual(["kwong-pastry", "omu-co"]);
+
+      send(pastry(), "redis-store");
+      listener.processUpdate(pastry({ version: 2 }), "featurehub-edge");
+      expect(provider.changes().length).toBe(2);
+
+      listener.deleteFeature(pastry({ version: 0 }), "featurehub-edge");
+      expect(provider.changes().at(-1)).toBe("omu-co");
+    },
+  );
+
+  it("does not include an absent lock or value for false or null", async () => {
+    const { provider, listener } = await started(pastry({ value: null }));
+    listener.processUpdates([pastry({ value: undefined, l: undefined })], "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
+  });
+
+  it("does not include what the repository does not apply", async () => {
+    const { provider, listener } = await started(pastry());
+    listener.processUpdate(pastry({ version: 2, value: "old" }), "featurehub-edge");
+    listener.processUpdates([pastry({ id: "x", version: 1 })], "redis-store");
+    listener.deleteFeature(pastry({ id: "x", version: 9 }), "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
+
+    listener.deleteFeature(pastry({ version: 0 }), "featurehub-edge");
+    expect(provider.changes()).toEqual(["kwong-pastry"]);
+  });
+
+  it("does not take two environments' features with one key for changes", async () => {
+    const both = [pastry(), pastry({ id: "x", version: 1, value: "orm" })];
+    const { provider, listener } = await started(...both);
+    listener.processUpdates(both, "featurehub-edge");
+    expect(provider.changes()).toEqual([]);
   });
 });

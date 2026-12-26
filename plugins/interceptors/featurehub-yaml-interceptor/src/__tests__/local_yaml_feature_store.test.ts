@@ -9,9 +9,9 @@ import {
 import { unlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LocalYamlFeatureStore } from "../index";
+import { LocalYamlFeatureStore, LocalYamlValueInterceptor } from "../index";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -459,4 +459,29 @@ describe("LocalYamlFeatureStore", () => {
       expect(findFeature(features, "json-flag").type).toBe(FeatureValueType.Json);
     });
   });
+});
+
+// featurehub-protocol.yaml featurehub_edge.request_url.in_logs: a parser's message can quote the file
+it.each([
+  ["an undefined alias", "flagValues:\n  chago: *always-wonder\n"],
+  ["a key given twice", "flagValues:\n  always-wonder: 1\n  always-wonder: 2\n"],
+  ["an unclosed quote", 'flagValues:\n  chago: "always-wonder\n'],
+  ["an unknown tag", "flagValues:\n  chago: !always-wonder 1\n"],
+  ["only text", "always-wonder\n"],
+  ["only text as its flagValues", "flagValues: always-wonder\n"],
+])("logs nothing of a file with %s", (_name, yaml) => {
+  const file = join(tmpdir(), `kwong-${process.pid}.yaml`);
+  writeFileSync(file, yaml);
+  const lines: unknown[] = [];
+  const spies = (["log", "warn", "error", "trace", "info", "debug"] as const).map((level) =>
+    vi.spyOn(console, level).mockImplementation((...args) => void lines.push(...args)),
+  );
+  try {
+    new LocalYamlFeatureStore(makeConfig().config, file);
+    new LocalYamlValueInterceptor(file).close();
+  } finally {
+    spies.forEach((s) => s.mockRestore());
+    unlinkSync(file);
+  }
+  expect(lines.map(String).join("\n")).not.toMatch(/always-wonder|chago/);
 });

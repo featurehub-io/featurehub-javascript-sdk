@@ -463,10 +463,27 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 
 - For *server side evaluation*, you need to indicate when you have finished a set of changes and call `.build()`. This grabs all of the
   attributes in a context evaluation and sends them off to the server for evaluation to get the new state of the features. If you
-  want an accurate subsequent representation of the features, you should `await` this request.
+  want an accurate subsequent representation of the features, you should `await` this request. It waits until the features have
+  arrived, whether polling or streaming, for at most 10 seconds (`ServerEvalFeatureContext.featuresTimeoutMs`). The features
+  are still used if they arrive later. It also returns without them if the connection is closed or refused, so if it matters,
+  check that `fhConfig.readyness` is `Ready`. If you change the context and call `.build()` again before the first has finished,
+  both wait for the newest change's features.
 - For client side evaluation, simply changing and using them in evaluations is all that is required. You can however use `.build()`,
   it is simply a no-op. You also do not have to use `await` if you do not `.build()` if you are using a client side key because
   the features are evaluated on the client side.
+
+> **A server evaluated key is for one user, one config (or OpenFeature provider) and one context.** The user is, for example,
+> the person using a browser or a mobile app. Never, ever use a server evaluated key with more than one user: a server that
+> handles requests for many users needs a client evaluated key, with a context for each request.
+>
+> The SDK enforces this. The first `build()` says who the user is, and having no user key is being anonymous. After that,
+> `build()` with another user key is rejected with `UserChangedError`: nothing is requested, and the context goes back to
+> what it was. Signing in and signing out are a change of user too. For another user, close the config and create a new one.
+> A config with no Edge URL and no API key, such as one that reads features from a YAML file, evaluates them locally and takes
+> any number of users.
+>
+> When your one user's attributes change, their own previous values are returned in the same way until the new ones arrive.
+> With an OpenFeature provider, change the context through OpenFeature only, never on the provider's config yourself.
 
 Getting a new context is covered above, but as a refresher, once you have a `FeatureHubConfig` you can just call:
 
@@ -572,7 +589,20 @@ await fhContext.attributes({
 These do not replace your context, merely merge into them.
 
 If you define a strategy using a custom rule, providing an array will make the SDK compare each value in turn against the rule
-and if _any_ matches, the rule will be considered fulfilled.
+and if _any_ matches, the rule will be considered fulfilled. _Not equals_ and _excludes_ are the exception: _every_ value
+has to match, so a user whose roles are `admin` and `viewer` does not match _excludes_ `admin`. Values that are not of the
+rule's type are ignored.
+
+How a rule's values are compared depends on its type:
+
+- `semantic-version` values are [SemVer 2.0.0](https://semver.org) versions, compared by SemVer precedence, so
+  pre-releases are understood (`1.2.3-beta` is lower than `1.2.3`) and a missing minor or patch is `0` (`2.0` is
+  `2.0.0`). With _includes_ and _excludes_ the values are [node-semver ranges](https://github.com/npm/node-semver#ranges),
+  such as `^1.2.0`, `~1.4`, `>=1.0.0 <2.0.0` or `1.x || >=3.0.0`. A supplied value that is not a version never matches.
+- `number` values are compared as numbers (`2.50` equals `2.5`); _includes_, _excludes_, _starts with_, _ends with_ and
+  _regex_ never match a number. A supplied value that is not a plain decimal number (`12abc`, `1e3`) never matches.
+- `boolean` values are a boolean, or `true` or `false` in any case. Anything else never matches.
+- _not equals_ and _excludes_ match only when none of the values do.
 
 You can also use `fhClient.clear()` to empty your context.
 
@@ -917,6 +947,14 @@ new RedisSessionStoreUrl("redis://localhost:6379", fhConfig);
 The Redis store self registers with the config on start and unless you specify (in the third option, see the package for details), it will immediately initialise itself.
 It is compatible with the Redis backing store of all other SDKs.
 
+A process can also run from Redis alone, without connecting to FeatureHub and without writing to Redis, as long as
+something else keeps Redis up to date:
+
+```typescript
+const fhConfig = EdgeFeatureHubConfig.readOnly("<client-evaluated API key>");
+new RedisSessionStoreUrl("redis://localhost:6379", fhConfig);
+```
+
 Call `store.close()` on shutdown. See the
 [package README](https://www.npmjs.com/package/featurehub-store-redis) for all constructor
 variants and configuration options.
@@ -963,12 +1001,12 @@ The handler answers with the features as JSON and an `ETag`, `304 Not Modified` 
 
 For your own handler, `snapshots.featureSnapshot({ context, includeStrategies })` gives `{ snapshot, etag }`.
 `includeStrategies` is the same choice as `serveStrategiesWithoutContext`, and defaults to `false`. A non-empty
-context is always evaluated for. Send the `etag` it returns as the `ETag` header, not one made from the snapshot's
-`sha`: features with time-based rules (`fhubWhenActive`, or a date attribute the context does not supply) get a
-different ETag as the clock passes their times, while their `sha` stays the same. `snapshots.etag(request)` gives
-the ETag without evaluating anything, for an `If-None-Match` check. Read `snapshots.now()` once per request and pass
-it to both as `now`, so the ETag and the body are for the same moment. Value interceptors are never applied to what
-is served.
+context is always evaluated for. Send the `etag` it returns as the `ETag` header. `snapshots.etag(request)` gives
+the ETag without evaluating anything, for an `If-None-Match` check. The ETag changes only when the features or the
+context do, not as time passes: a `DATE` or `DATETIME` strategy attribute that the context does not supply is
+compared with the current time, so its value can change while clients holding the ETag keep the old one until the
+features next change. Pass `now` (milliseconds since the epoch) in the request to evaluate at a fixed time. Value
+interceptors are never applied to what is served.
 
 `featureSnapshot` throws `InvalidContextError` for a context the protocol does not allow (answer `400`), and
 `FeatureSnapshotNotReadyError` before the store has features (answer `503`).
@@ -990,7 +1028,8 @@ for that context. Its options:
 - `intervalMs`: how often to poll, and how long a response stays fresh. `0` fetches once; otherwise at least 5
   seconds.
 - `passive: true`: fetch only when a feature is evaluated and the last response is older than the interval.
-- `headers`: extra headers for every request, as an object or a function returning one.
+- `headers`: extra headers for every request, as an object or a function returning one. An `If-None-Match` among them is
+  not sent: the client sends its own.
 - `requestTimeoutMs`: abandon a request that takes longer than this. It is retried later.
 - `fetch`: the `fetch` to use, for example one configured with a proxy.
 
@@ -1062,6 +1101,35 @@ on how to suppress the warning.
 We have deprecated [FeatureHub Eventsource Javascript SDK](https://www.npmjs.com/package/featurehub-eventsource-sdk) which covers both client (browser) and server (node) applications in favor of splitting it into two separate NPM modules to enable support for additional browser frameworks like Angular and Vue. To transition to one of the new NPM modules, follow installation instructions below and change the imports in your code. The FeatureHub SDK API hasn't changed so you don't have to reimplement your SDK code.
 
 ## Advanced Usage
+
+### Supplying your own edge service
+
+An edge service is what fetches features and gives them to the repository. To get them some other way (a WebSocket,
+say), give the config your own with `fhConfig.edgeServiceProvider`.
+
+With a server-evaluated API key, FeatureHub evaluates the features for one context, and an answer can arrive after the
+context has changed. Take a receiver for each request or connection **as you start it**, and notify through that. Once
+the context changes, it ignores everything:
+
+```typescript
+class MyEdgeService implements EdgeService {
+  constructor(private readonly repository: InternalFeatureRepository) {}
+
+  async contextChange(header: string) {
+    const receiver = this.repository.receiverForContext!(header);
+    const features = await fetchFeaturesFor(header);
+    receiver.notify(SSEResultState.Features, features, "my-service");
+  }
+
+  // ... the rest of EdgeService
+}
+
+fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
+```
+
+Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
+context. With a server-evaluated key it takes a late answer to be for the current context, which could bring back your user's
+values from before the change.
 
 ### Overriding Client creation
 

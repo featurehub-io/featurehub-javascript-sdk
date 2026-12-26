@@ -1,7 +1,8 @@
 import { Substitute, type SubstituteOf } from "@fluffy-spoon/substitute";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { inspect } from "util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   EdgeFeatureHubConfig,
@@ -138,6 +139,38 @@ describe("node streaming", () => {
     expect(notified[0]).toBe(SSEResultState.Bye);
     expect(client.failed).toBe(false);
   });
+
+  // featurehub-protocol.yaml featurehub_edge.request_url.in_logs
+  it.each([200, 503])(
+    "does not log the Content-Type or status text of a %d, which can repeat the URL",
+    async (status) => {
+      config.clientEvaluated().returns(false);
+      let count = 0;
+      respond = (req, res) => {
+        if (count++ === 0) {
+          const said = `${req.url} ${String(req.headers["x-featurehub"])}`;
+          res.writeHead(status, said, { "content-type": `text/html; said="${said}"` });
+          res.end(said);
+        } else {
+          stream(res, `event: features\ndata: []\n\n`);
+        }
+      };
+      const lines: string[] = [];
+      for (const level of ["trace", "log", "warn", "error"] as const) {
+        vi.spyOn(fhLog, level).mockImplementation((...args: unknown[]) => {
+          lines.push(args.map((a) => `${String(a)} ${inspect(a, { depth: 9 })}`).join(" "));
+        });
+      }
+
+      client = new FeatureHubEventSourceClient(config, repo);
+      await client.contextChange("plan=always-wonder,userkey=ling");
+      await until(() => notified.includes(SSEResultState.Features));
+      vi.restoreAllMocks();
+
+      expect(lines.join("\n")).toContain("reconnecting");
+      expect(lines.join("\n")).not.toMatch(/kwong-pastry|always-wonder|contextSha|userkey/);
+    },
+  );
 });
 
 describe("reconnect delays", () => {
@@ -236,6 +269,23 @@ describe("node streaming, protocol generation 2", () => {
 
     await until(() => requests.length > 0);
     expect(requests[0]!.url).toBe("/features/default/sirilak?contextSha=0&sdk_version=2");
+  });
+
+  it("sends the escapes of the host's path as given", async () => {
+    respond = (_req, res) => open(res);
+    const { port } = server.address() as AddressInfo;
+    const real = new EdgeFeatureHubConfig(
+      `http://127.0.0.1:${port}/a%7eb%7E%2d`,
+      "default/ling*orm",
+    );
+
+    client = new FeatureHubEventSourceClient(real, repo);
+    await client.poll();
+
+    await until(() => requests.length > 0);
+    expect(requests[0]!.url).toBe(
+      "/a%7eb%7E%2d/features/default/ling*orm?contextSha=0&sdk_version=2",
+    );
   });
 
   it("reconnects after a clean bye with the last event id, which a bye with no id does not change", async () => {

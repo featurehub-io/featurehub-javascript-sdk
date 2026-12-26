@@ -43,7 +43,7 @@ describe("snapshotRequestUrl", () => {
         country: "nz",
         tags: ["a", "b"],
       }),
-    ).toBe("https://my.app/api/features?app=web&userkey=fred&country=nz&tags=a&tags=b");
+    ).toBe("https://my.app/api/features?app=web&country=nz&tags=a&tags=b&userkey=fred");
   });
 
   it("uses the URL unchanged when the context has no attributes", () => {
@@ -52,18 +52,18 @@ describe("snapshotRequestUrl", () => {
     );
   });
 
-  it("lets a context attribute replace a URL parameter of the same name, and drops fhubWhenActive", () => {
+  it("lets a context attribute replace a URL parameter of the same name", () => {
     expect(
       snapshotRequestUrl("https://my.app/features?country=au", {
         country: "th",
         fhubWhenActive: "2020-01-01T00:00:00Z",
       }),
-    ).toBe("https://my.app/features?country=th");
+    ).toBe("https://my.app/features?country=th&fhubWhenActive=2020-01-01T00%3A00%3A00Z");
   });
 
   it("works with a relative URL", () => {
     expect(snapshotRequestUrl("/api/features?app=web", { userkey: "ling orm" })).toBe(
-      "/api/features?app=web&userkey=ling+orm",
+      "/api/features?app=web&userkey=ling%20orm",
     );
   });
 
@@ -158,7 +158,7 @@ describe("the snapshot client", () => {
       .userKey("lingling")
       .build();
 
-    expect(requests[0]!.url).toBe("/features?userkey=lingling&country=nz");
+    expect(requests[0]!.url).toBe("/features?country=nz&userkey=lingling");
     expect(requests[0]!.headers["accept"]).toBe("application/json");
     expect(context.getString("colour")).toBe("green");
     expect(config.readiness).toBe(Readyness.Ready);
@@ -243,7 +243,7 @@ describe("the snapshot client", () => {
     expect(ctx.getString("colour")).toBe("blue");
   }, 15000);
 
-  it("replaces an application's If-None-Match header with its own", async () => {
+  it("never sends an application's If-None-Match header, only its own", async () => {
     respond = (_req, res) => ok(res, [feature("colour", 1, "green")], '"v1"');
     const config = make({
       url: base,
@@ -254,8 +254,8 @@ describe("the snapshot client", () => {
     await config.newContext().userKey("orm").build();
     await until(() => requests.length >= 2, 7000);
 
-    // with no ETag of its own the application's header goes as it is
-    expect(requests[0]!.headers["if-none-match"]).toBe('"keep-silent"');
+    // a 304 to the first request would leave it with no features
+    expect(requests[0]!.headers["if-none-match"]).toBeUndefined();
     expect(requests[1]!.headers["if-none-match"]).toBe('"v1"');
   }, 10000);
 
@@ -265,11 +265,11 @@ describe("the snapshot client", () => {
     const config = make({ url: base, intervalMs: 0 });
     const ctx = config.newContext();
 
-    await ctx.userKey("orm").build();
-    await ctx.userKey("ling").build();
+    await ctx.attributeValue("plan", "paid").build();
+    await ctx.attributeValue("plan", "free").build();
 
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.url).toBe("/features?userkey=ling");
+    expect(requests[1]!.url).toBe("/features?plan=free");
     expect(requests[1]!.headers["if-none-match"]).toBeUndefined();
   });
 
@@ -277,22 +277,22 @@ describe("the snapshot client", () => {
   it("does not load a response that arrives after the context changed", async () => {
     let release: (() => void) | undefined;
     respond = (req, res) => {
-      if (req.url === "/features?userkey=orm") {
-        release = () => ok(res, [feature("colour", 1, "orm-colour")]);
+      if (req.url === "/features?plan=paid") {
+        release = () => ok(res, [feature("colour", 1, "paid-colour")]);
       } else {
-        ok(res, [feature("colour", 2, "ling-colour")]);
+        ok(res, [feature("colour", 2, "free-colour")]);
       }
     };
     const config = make({ url: base, intervalMs: 0 });
     const ctx = config.newContext();
 
-    const forOrm = ctx.userKey("orm").build();
+    const forPaid = ctx.attributeValue("plan", "paid").build();
     await until(() => release !== undefined);
-    const forLing = ctx.userKey("ling").build();
+    const forFree = ctx.attributeValue("plan", "free").build();
     release!();
-    await Promise.all([forOrm, forLing]);
+    await Promise.all([forPaid, forFree]);
 
-    expect(ctx.getString("colour")).toBe("ling-colour");
+    expect(ctx.getString("colour")).toBe("free-colour");
   });
 
   it("makes one request at a time, and keeps one poll timer, when context changes wait on a request", async () => {
@@ -320,10 +320,10 @@ describe("the snapshot client", () => {
     try {
       const first = service.poll();
       await until(() => release !== undefined);
-      const forOrm = service.contextChange("", { userkey: "orm" });
-      const forLing = service.contextChange("", { userkey: "ling" });
+      const forPaid = service.contextChange("", { plan: "paid" });
+      const forFree = service.contextChange("", { plan: "free" });
       release!();
-      await Promise.all([first, forOrm, forLing]);
+      await Promise.all([first, forPaid, forFree]);
 
       expect(mostInFlight).toBe(1);
 

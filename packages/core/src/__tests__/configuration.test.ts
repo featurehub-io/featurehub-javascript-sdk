@@ -232,13 +232,13 @@ describe("a host with a query string", () => {
     expect(config.url()).toBe("http://localhost:8085/features/ling*orm");
   });
 
-  it("keeps a parameter whose name is not valid percent-encoding, as written", () => {
+  it("keeps a parameter whose name is not valid percent-encoding, its % encoded", () => {
     const config = new EdgeFeatureHubConfig(
       "http://localhost:8085/?token%=chago&%61piKey=dropped",
       "ling*orm",
     );
 
-    expect(config.hostQuery()).toBe("token%=chago");
+    expect(config.hostQuery()).toBe("token%25=chago");
   });
 
   it("puts them first when polling", () => {

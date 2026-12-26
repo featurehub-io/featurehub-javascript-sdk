@@ -32,10 +32,10 @@ function decodeFeature(value: unknown, index: number): FeatureState {
   // a version is required: the update rule and change events depend on it, so it is never defaulted
   // (encoding.feature_snapshot.decoding.version_required)
   if (typeof f["version"] !== "number" || !Number.isFinite(f["version"])) {
-    throw new FeatureSnapshotFormatError(`feature ${f["key"]} has no version`);
+    throw new FeatureSnapshotFormatError(`feature ${index} has no version`);
   }
   if (typeof f["type"] !== "string" || !FEATURE_TYPES.includes(f["type"])) {
-    throw new FeatureSnapshotFormatError(`feature ${f["key"]} has no valid type`);
+    throw new FeatureSnapshotFormatError(`feature ${index} has no valid type`);
   }
 
   return f as unknown as FeatureState;
