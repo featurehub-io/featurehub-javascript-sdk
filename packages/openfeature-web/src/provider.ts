@@ -112,6 +112,8 @@ export class FeatureHubWebProvider
 
   async initialize(context?: EvaluationContext): Promise<void> {
     if (this.clientEval) {
+      // initialised again without being closed, its first try having failed, say: that config is not used again
+      if (this.config) await this.onClose();
       const cfg = this.startConfig();
       this.useContext(context);
       await this.awaitReady(cfg);
@@ -127,6 +129,7 @@ export class FeatureHubWebProvider
       throw e;
     }
     this.startsWithNextContext = false;
+    if (this.config) await this.onClose(); // as above
 
     const deadline = Date.now() + this.waitForReadyMs;
     // active from the start, as features a store has are taken to be the first context's
@@ -155,7 +158,8 @@ export class FeatureHubWebProvider
   ): Promise<void> | void {
     const cfg = this.config;
     if (!cfg && !this.startsWithNextContext) {
-      return;
+      // closed: there is nothing to change, but it is still for its one user
+      return this.closedWithUser ? this.checkUserWhileClosed(newContext) : undefined;
     }
     if (this.clientEval) {
       this.useContext(newContext);
@@ -185,6 +189,11 @@ export class FeatureHubWebProvider
       return this.endChange();
     }
     this.repeatStale();
+  }
+
+  /** a rejection, as in refuseContext, but there is no state to keep: initialising again starts afresh */
+  private async checkUserWhileClosed(context: EvaluationContext): Promise<void> {
+    this.usableSignature(context);
   }
 
   /**
@@ -341,7 +350,7 @@ export class FeatureHubWebProvider
     defaultValue: unknown,
     logger: Logger,
   ): ResolutionDetails<unknown> {
-    if (this.contextInvalid || this.startsWithNextContext) {
+    if (this.contextInvalid || this.startsWithNextContext || this.closedWithUser) {
       try {
         this.usableSignature(context);
       } catch (e) {

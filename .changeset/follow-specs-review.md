@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.25.0, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
+Follows FeatureHub protocol 1.27.0, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -21,6 +21,9 @@ Follows FeatureHub protocol 1.25.0, feature store 1.13.1, rollout strategies 2.1
 - With catch-and-release, changing the context discards the updates held for the previous one.
 - `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
 
+- With a server-evaluated key, an OpenFeature provider that is closed and initialised again is still for the same user. Another user's context is refused with `INVALID_CONTEXT`, where it used to be accepted: **if your application initialises one provider object again for another user, create a new provider instead.** In Node, a provider that has had a user must be given their `targetingKey` when it is initialised again, in OpenFeature's global context for example.
+- An OpenFeature provider that is initialised again without being closed, after its first try failed, closes the connection it had and uses the new one. With a server-evaluated key it never became ready.
+- With a server-evaluated key, `build()` for another user is rejected with `UserChangedError` once the config is closed too. It returned as if it had worked.
 - When the context changes quickly, streaming and polling no longer send one context's header with another's `contextSha`. A CDN could then have kept one user's features under another's address.
 - Whatever a request or stream for a previous context is answered with is ignored. A 4xx stopped the SDK for good, though the current context's request was accepted.
 - The first features to arrive for a new context replace the previous one's whatever their versions. An older version was rejected, which left the previous context's value.

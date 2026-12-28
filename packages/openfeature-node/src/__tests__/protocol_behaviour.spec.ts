@@ -913,14 +913,76 @@ describe("a server-evaluated key is for one user", () => {
     await t.provider.onClose();
   });
 
-  it("is for another user once it is closed and initialised again", async () => {
+  // featurehub-protocol.yaml conformance another-user-after-restart
+  it.each([
+    ["another user", "orm"],
+    ["a sign-out", undefined],
+  ])("is still for the same user after a restart, refusing %s", async (_, other) => {
     const t = setup(answers);
-    await t.provider.initialize(plan("free", "orm"));
+    const read = (value: string, user?: string) =>
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan(value, user), console);
+    const refused = { value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT };
+
+    // the first resolution says who the user is
+    await t.provider.initialize({});
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
     await t.provider.onClose();
+
+    const before = t.requests();
+    expect(await read("free", other)).toMatchObject(refused);
+    const restarted = t.provider.initialize(plan("free", other));
+    await expect(restarted).rejects.toMatchObject({ code: ErrorCode.INVALID_CONTEXT });
+    await expect(restarted).rejects.toThrow(/create a new one/);
+    await expect(restarted).rejects.not.toThrow(/ling|orm/);
+    expect(t.requests()).toEqual(before); // no other connection was made
+
+    await t.provider.initialize(plan("paid", "ling"));
+    expect(await read("paid", "ling")).toMatchObject({ value: "for paid" });
+    expect(await read("free", other)).toMatchObject(refused);
+    expect(await read("free", "ling")).toMatchObject({ value: "for free" });
+    expect(t.requests()).toEqual(["plan=paid,userkey=ling", "plan=free,userkey=ling"]);
+    await t.provider.onClose();
+  });
+
+  it("is still an anonymous user's after a restart", async () => {
+    const t = setup(answers);
+    const read = (user?: string) =>
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", user), console);
+    await t.provider.initialize({});
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+    await t.provider.onClose();
+
+    await t.provider.initialize({});
+    expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(await read()).toMatchObject({ value: "for anonymous" });
+    await t.provider.onClose();
+  });
+
+  it("is still for the user a resolution named, when initialised again after failing", async () => {
+    const t = setup({ ...answers, "": { features: [], after: new Promise(() => {}) } }, 50);
+    const starting = t.provider.initialize({});
+    await t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", "ling"), console);
+    await expect(starting).rejects.toThrow("did not become ready");
+    const before = [...t.requests()];
+
+    await expect(t.provider.initialize({})).rejects.toThrow(/create a new one/);
+    expect(t.requests()).toEqual(before);
+
     await t.provider.initialize(plan("free", "ling"));
     await expect(
-      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("paid", "ling"), console),
-    ).resolves.toMatchObject({ value: "for paid" });
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", "ling"), console),
+    ).resolves.toMatchObject({ value: "for free" });
+    await t.provider.onClose();
+  });
+
+  it("has no user yet after a restart if no resolution has said", async () => {
+    const t = setup(answers);
+    await t.provider.initialize({});
+    await t.provider.onClose();
+    await t.provider.initialize({});
+    await expect(
+      t.provider.resolveStringEvaluation("kwong_pastry", "tofu", plan("free", "ling"), console),
+    ).resolves.toMatchObject({ value: "for free" });
     await t.provider.onClose();
   });
 });

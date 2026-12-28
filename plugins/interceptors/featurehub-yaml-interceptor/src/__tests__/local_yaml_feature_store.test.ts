@@ -467,6 +467,7 @@ it.each([
   ["a key given twice", "flagValues:\n  always-wonder: 1\n  always-wonder: 2\n"],
   ["an unclosed quote", 'flagValues:\n  chago: "always-wonder\n'],
   ["an unknown tag", "flagValues:\n  chago: !always-wonder 1\n"],
+  ["an unknown directive", "%always-wonder 1\n---\nflagValues:\n  chago: 1\n"],
   ["only text", "always-wonder\n"],
   ["only text as its flagValues", "flagValues: always-wonder\n"],
 ])("logs nothing of a file with %s", (_name, yaml) => {
@@ -476,11 +477,15 @@ it.each([
   const spies = (["log", "warn", "error", "trace", "info", "debug"] as const).map((level) =>
     vi.spyOn(console, level).mockImplementation((...args) => void lines.push(...args)),
   );
+  // the YAML parser could write there itself
+  const outputs = [process.stdout, process.stderr].map((stream) =>
+    vi.spyOn(stream, "write").mockImplementation((text) => lines.push(text) > 0),
+  );
   try {
     new LocalYamlFeatureStore(makeConfig().config, file);
     new LocalYamlValueInterceptor(file).close();
   } finally {
-    spies.forEach((s) => s.mockRestore());
+    [...spies, ...outputs].forEach((s) => s.mockRestore());
     unlinkSync(file);
   }
   expect(lines.map(String).join("\n")).not.toMatch(/always-wonder|chago/);

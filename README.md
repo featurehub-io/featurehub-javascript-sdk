@@ -369,6 +369,22 @@ A polling interval must be `0` or at least 5 seconds (5000 ms): anything else th
 An interval of `0` polls once and then stops, which suits short-lived processes, and a `pollInterval` from the server
 never starts it polling again.
 
+#### Closing only the connection
+
+`fhConfig.closeEdge()` closes the connection and leaves the config open, with the features it holds. Use it to disconnect
+for a while, or to change the connection mode. Reading a feature doesn't connect again, in any mode: only a new context
+does, in the mode the config then has.
+
+```typescript
+fhConfig.closeEdge();
+fhConfig.restPassive(15000);
+await fhConfig.newContext().build(); // connects again
+```
+
+The contexts and OpenFeature providers you already have carry on with the new connection. With a server evaluated key,
+`newContext()` gives you your one user's context, with its attributes as they are. Once the config itself is closed,
+with `close()`, nothing connects again: create a new one.
+
 #### Sending extra headers
 
 If FeatureHub Edge sits behind an API gateway or proxy that needs its own headers, give them to the config. They are
@@ -479,6 +495,7 @@ Client Contexts are _mutable_ objects - which means you can keep changing them a
 > The SDK enforces this. The first `build()` says who the user is, and having no user key is being anonymous. After that,
 > `build()` with another user key is rejected with `UserChangedError`: nothing is requested, and the context goes back to
 > what it was. Signing in and signing out are a change of user too. For another user, close the config and create a new one.
+> An OpenFeature provider that is closed and initialised again is still for the same user, so create a new one there too.
 > A config with no Edge URL and no API key, such as one that reads features from a YAML file, evaluates them locally and takes
 > any number of users.
 >

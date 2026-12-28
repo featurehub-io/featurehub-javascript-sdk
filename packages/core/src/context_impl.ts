@@ -333,8 +333,8 @@ export class ServerEvalFeatureContext extends BaseClientContext {
    * The context goes back to the one last built, and nothing is requested
    */
   async build(): Promise<ClientContext> {
+    this.checkUser(); // a closed config is still for its one user
     if (this._configClosed) return this;
-    this.checkUser();
 
     const build = ++this._builds;
     const finished = new Promise<void>((resolve) => {

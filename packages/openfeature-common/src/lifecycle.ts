@@ -189,7 +189,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** the context whose features are held; not the active one while a context change is in progress */
   protected heldSignature: string | undefined;
   /** Server-evaluated keys: the one user the provider is for, once a context has said who it is */
-  private user: { key: string | undefined } | undefined;
+  protected user: { key: string | undefined } | undefined;
   /** when the active context became active */
   protected contextChangedAt = 0;
   /** the active context's features did not arrive in time, and OpenFeature has been told that the change is over */
@@ -396,6 +396,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     return signature;
   }
 
+  /** it is closed, or has not been able to start again, and is still for the user it had */
+  protected get closedWithUser(): boolean {
+    return !this.config && this.user !== undefined;
+  }
+
   /** the context it started with had no user, which is not to say an anonymous one: the next says who it is */
   protected noUserYet(): void {
     this.user = undefined;
@@ -599,7 +604,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.sharedContext = undefined;
     this.activeSignature = undefined;
     this.heldSignature = undefined;
-    this.user = undefined;
+    // not the user: a provider with a server-evaluated key is for the same one if it is initialised again
+    // (featurehub-protocol.yaml one_user_enforced.afterwards)
     this.contextTimedOut = false;
     this.contextInvalid = false;
     this.sourceAnswered = false;

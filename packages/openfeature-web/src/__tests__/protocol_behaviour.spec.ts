@@ -866,3 +866,105 @@ describe("the first request with a server-evaluated key", () => {
     await p.onClose();
   });
 });
+
+// featurehub-protocol.yaml conformance another-user-after-restart
+describe("a provider with a server-evaluated key that is closed and initialised again", () => {
+  const ling = (plan: string) => ({ targetingKey: "ling", plan });
+  const REFUSED = { value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT };
+
+  function create(apiKey: string, failsFirst = false) {
+    const headers: string[] = [];
+    const closed: string[] = [];
+    const provider = new FeatureHubWebProvider({
+      host: "http://localhost:8085",
+      apiKey,
+      waitForReadyMs: 200,
+      configFactory: (options) => {
+        const config = new EdgeFeatureHubConfig(options.host, options.apiKey);
+        config.edgeServiceProvider((repo) => {
+          const answer = (value: string) =>
+            repo.notify(SSEResultState.Features, [feature(value)], "test");
+          return {
+            contextChange: async (header) => {
+              headers.push(header);
+              if (!failsFirst || headers.length > 1) answer(`for ${header}`);
+            },
+            clientEvaluated: () => apiKey.includes("*"),
+            requiresReplacementOnHeaderChange: () => false,
+            close: () => void closed.push("closed"),
+            poll: async () => {
+              if (apiKey.includes("*")) answer("for everyone");
+            },
+          };
+        });
+        return config;
+      },
+    });
+    const read = (context: object) =>
+      provider.resolveStringEvaluation("kwong_pastry", "tofu", context as never, console);
+    return { provider, headers, read, closed };
+  }
+
+  it("starts afresh when initialised again without being closed, after failing", async () => {
+    const { provider, headers, read, closed } = create("default/env-ling/sirilak", true);
+    await expect(provider.initialize(ling("free"))).rejects.toThrow("did not become ready");
+    expect(closed).toEqual([]);
+    await provider.initialize(ling("free"));
+    expect(closed).toEqual(["closed"]);
+    expect(headers).toHaveLength(2);
+    expect(read(ling("free"))).toMatchObject({ value: "for plan=free,userkey=ling" });
+    await provider.onClose();
+  });
+
+  it.each([
+    ["another user", { targetingKey: "orm", plan: "free" }],
+    ["a sign-out", { plan: "free" }],
+  ])("is still for the same user, refusing %s", async (_, other) => {
+    const { provider, headers, read } = create("default/env-ling/sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+
+    // while it is closed
+    expect(read(other)).toMatchObject(REFUSED);
+    await expect(provider.onContextChange(ling("free"), other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+
+    // starting again
+    const restarted = provider.initialize(other);
+    await expect(restarted).rejects.toThrow(/create a new one/);
+    await expect(restarted).rejects.not.toThrow(/ling|orm/);
+    expect(read(other)).toMatchObject(REFUSED);
+    expect(headers).toEqual(["plan=free,userkey=ling"]);
+
+    // the same user's plan may change
+    await provider.initialize(ling("paid"));
+    expect(read(ling("paid"))).toMatchObject({ value: "for plan=paid,userkey=ling" });
+    await expect(provider.onContextChange(ling("paid"), other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+    expect(read(other)).toMatchObject(REFUSED);
+    expect(headers).toEqual(["plan=free,userkey=ling", "plan=paid,userkey=ling"]);
+    await provider.onClose();
+  });
+
+  it("is not in error for the user's own context after refusing another while closed", async () => {
+    const { provider, read } = create("default/env-ling/sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+    await expect(provider.onContextChange(ling("free"), {})).rejects.toThrow();
+    await provider.onContextChange({}, ling("free"));
+    await provider.initialize(ling("free"));
+    expect(read(ling("free"))).toMatchObject({ value: "for plan=free,userkey=ling" });
+    await provider.onClose();
+  });
+
+  it("takes any user with a client-evaluated key", async () => {
+    const { provider, read } = create("default/env-ling/kornaphat*sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+    await provider.initialize({ targetingKey: "orm" });
+    expect(read({ targetingKey: "orm" })).toMatchObject({ value: "for everyone" });
+    await provider.onClose();
+  });
+});

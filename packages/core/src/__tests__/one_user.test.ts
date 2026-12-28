@@ -110,6 +110,22 @@ describe("a config with a server-evaluated key is for one user", () => {
     expect(context.attributes).toEqual({});
   });
 
+  // featurehub-protocol.yaml conformance another-user-after-restart: a closed config cannot be started again
+  it("refuses another user once it is closed too", async () => {
+    const context = await config
+      .newContext()
+      .userKey("ling")
+      .attributeValue("plan", "free")
+      .build();
+    config.forceClose();
+
+    await expect(context.userKey("orm").build()).rejects.toBeInstanceOf(UserChangedError);
+    await expect(context.userKey(undefined).build()).rejects.toBeInstanceOf(UserChangedError);
+    expect(context.attributes["userkey"]).toBe("ling");
+    await context.attributeValue("plan", "paid").build();
+    expect(headers).toEqual([LING]);
+  });
+
   it("gives a new config once the shared one is closed, as another user needs", () => {
     const first = EdgeFeatureHubConfig.config("http://localhost", "default/tofu");
     expect(EdgeFeatureHubConfig.config("http://localhost", "default/tofu")).toBe(first);

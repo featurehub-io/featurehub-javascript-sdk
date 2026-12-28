@@ -16,6 +16,8 @@ import {
   type FeatureEvaluation,
   FeatureHubProviderCore,
   type FeatureKind,
+  InvalidContextError,
+  invalidContextResolution,
   type ProviderEventSink,
   toContextRecord,
   type Transport,
@@ -125,17 +127,25 @@ export class FeatureHubProvider
     const deadline = Date.now() + this.waitForReadyMs;
     if (this.clientEval) {
       // evaluated locally, with a context created for each resolution: there is nothing to fetch first
+      // initialised again without being closed, its first try having failed, say: that config is not used again
+      if (this.config) await this.onClose();
       await this.awaitReady(this.startConfig());
       return;
     }
 
     // a context FeatureHub cannot represent fails before anything connects. It is active from the start, as
     // features a store has are taken to be the first context's
-    this.activeSignature = this.usableSignature(context);
+    const hadUser = this.user !== undefined;
+    const signature = this.usableSignature(context);
+    // often there is only a global context by now, so the first resolution says who the user is. One that had a user
+    // before it was closed still has
+    const nobodyYet = !hadUser && contextUser(context) === undefined;
+    if (nobodyYet) this.noUserYet();
+    if (this.config) await this.onClose(); // as above
+    this.activeSignature = signature;
     const cfg = this.startConfig();
     const changed = this.changeContext(cfg, context);
-    // often there is only a global context by now, so the first resolution says who the user is
-    if (contextUser(context) === undefined) this.noUserYet();
+    if (nobodyYet) this.noUserYet(); // the shared context, which did not exist before, has been built with none
     await this.changeContextBy(deadline, cfg, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
   }
@@ -197,11 +207,14 @@ export class FeatureHubProvider
     defaultValue: unknown,
     logger: Logger,
   ): Promise<ResolutionDetails<unknown>> {
-    if (this.config && !this.clientEval) {
+    if (!this.clientEval && (this.config || this.closedWithUser)) {
       try {
         this.usableSignature(context); // it says who the user is, even if there are no features for it yet
-      } catch {
-        // evaluating it says so
+      } catch (e) {
+        // while it is closed nothing is evaluated, which otherwise says so
+        if (!this.config && e instanceof InvalidContextError) {
+          return Promise.resolve(invalidContextResolution(defaultValue, e));
+        }
       }
     }
     return this.resolveAsync(flagKey, kind, defaultValue, logger, () =>
