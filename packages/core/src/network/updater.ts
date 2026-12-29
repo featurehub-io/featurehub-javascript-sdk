@@ -2,12 +2,18 @@ import { fhLog } from "../feature_hub_config";
 import type { FeatureStateUpdate } from "../models";
 import type { FetchRequestOptions } from "./common";
 import type { RestOptions } from "./polling_sdk";
+import { connectionFailure } from "./request_url";
 import type { FeatureUpdatePostManager } from "./test_sdk";
 
 export class FeaturePostUpdater implements FeatureUpdatePostManager {
   async post(url: string, update: FeatureStateUpdate, opt?: RestOptions): Promise<boolean> {
     const options = opt || {};
-    const loc = new URL(url);
+    let loc: URL;
+    try {
+      loc = new URL(url);
+    } catch (e) {
+      return Promise.reject(connectionFailure(url, e));
+    }
     const headers: Record<string, string> = {
       ...Object.fromEntries(
         Object.entries(options.extraHeaders?.() ?? {}).filter(

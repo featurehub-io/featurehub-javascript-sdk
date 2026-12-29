@@ -13,6 +13,7 @@ import {
   type FeatureState,
   FeatureValueType,
   PollingBase,
+  Readyness,
   webCryptoHexHash,
 } from "../index";
 
@@ -187,6 +188,24 @@ describe("requests to FeatureHub", () => {
       reply(1, 200, [pastry("for paid")]);
       await built;
       expect(held.getString("kwong_pastry")).toBe("for paid");
+    });
+
+    it("is Stale, not Ready, if the first request for that change fails", async () => {
+      const held = await start("default/ling");
+      config.closeEdge();
+      held.attributeValue("plan", "paid");
+      config.restPassive(60000);
+      const built = config
+        .newContext()
+        .build()
+        .catch(() => {});
+      await until(() => requests.length === 2);
+      expect(requests[1]!.header).toBe(header("paid"));
+      reply(1, 500);
+      await wait(50);
+      expect(config.readiness).toBe(Readyness.Stale);
+      config.close();
+      await built;
     });
 
     it.each(["default/ling", "default/ling*kwong"])(

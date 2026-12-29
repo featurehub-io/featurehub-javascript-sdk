@@ -11,7 +11,7 @@ import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
-import { encodeQueryComponent, loggableUrl } from "./request_url";
+import { connectionFailure, encodeQueryComponent, loggableUrl } from "./request_url";
 
 export declare class EventSource {
   static readonly CLOSED: number;
@@ -202,17 +202,9 @@ export class FeatureHubEventSourceClient implements EdgeService {
       options.headers = headers;
     }
 
-    // a host's own query string comes first (featurehub-protocol.yaml featurehub_edge.query_parameters)
-    const hostQuery = configHostQuery(this._config);
-    const url =
-      `${this._config.url()}?${hostQuery ? hostQuery + "&" : ""}` +
-      `contextSha=${this._contextSha}&sdk_version=${SDK_VERSION}`;
-
-    // the path ends with the API key
-    fhLog.trace("listening at ", loggableUrl(url).split("/features/")[0]);
-
-    this.connectionStarted();
-    const eventSource = FeatureHubEventSourceClient.eventSourceProvider(url, options);
+    const opened = this.open(options);
+    if ("error" in opened) throw opened.error;
+    const eventSource = opened.eventSource;
     this.eventSource = eventSource;
 
     for (const name of [
@@ -283,6 +275,30 @@ export class FeatureHubEventSourceClient implements EdgeService {
     eventSource.onerror = (e: Event) => {
       if (this.eventSource === eventSource) this.connectionError(e);
     };
+  }
+
+  /**
+   * Opens the stream. It is apart from init(), which throws, as an error reporter can record the variables of a function
+   * that does, and the URL has the API key (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+   */
+  private open(
+    options: EventSource.EventSourceInitDict,
+  ): { eventSource: EventSource } | { error: unknown } {
+    // a host's own query string comes first (featurehub-protocol.yaml featurehub_edge.query_parameters)
+    const hostQuery = configHostQuery(this._config);
+    const url =
+      `${this._config.url()}?${hostQuery ? hostQuery + "&" : ""}` +
+      `contextSha=${this._contextSha}&sdk_version=${SDK_VERSION}`;
+
+    // the path ends with the API key
+    fhLog.trace("listening at ", loggableUrl(url).split("/features/")[0]);
+
+    this.connectionStarted();
+    try {
+      return { eventSource: FeatureHubEventSourceClient.eventSourceProvider(url, options) };
+    } catch (e) {
+      return { error: connectionFailure(url, e) };
+    }
   }
 
   private received(id: unknown) {

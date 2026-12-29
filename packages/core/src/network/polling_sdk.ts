@@ -15,7 +15,7 @@ import {
   parseJson,
   SDK_VERSION,
 } from "./common";
-import { fetchUrl, loggableUrl } from "./request_url";
+import { connectionFailure, type Fetched, fetchUrl, loggableUrl } from "./request_url";
 
 export interface PollingService {
   get frequency(): number;
@@ -211,48 +211,21 @@ export class PollingBase implements PollingService {
     }
 
     const requestGeneration = this._contextGeneration;
-    // the application's headers first, so the SDK's own protocol headers win
-    const headers: Record<string, string> = { ...(this._options.extraHeaders?.() ?? {}) };
-    if (this._header) headers["x-featurehub"] = this._header;
-    if (this._etag) headers["if-none-match"] = this._etag;
-
-    // we are not specifying the type as it forces us to bring in one of http or https
-    const req: FetchRequestOptions = {
-      method: "GET",
-      headers: headers,
-      protocol: this.uri.protocol,
-      host: this.uri.host,
-      hostname: this.uri.hostname,
-      port: this.uri.port,
-      path: this.uri.pathname,
-      // featurehub-protocol.yaml featurehub_edge.query_parameters: apiKey..., contextSha, sdk_version
-      search: `${this.uri.search}&contextSha=${this._shaHeader}&sdk_version=${SDK_VERSION}`,
-      timeout: this._options.timeout || 8000,
-    };
-
-    this._options.modifyRequestFunction?.(req);
-
-    // the SDK's own protocol header wins over an application's header of the same name
-    if (this._header) {
-      req.headers["x-featurehub"] = this._header;
-    }
-
-    const url = `${req.protocol}//${req.host}${req.path}${req.search}`;
-
-    if (await this.preload(req, url)) {
+    // nothing here has the URL or the headers, as this is where the errors are thrown
+    const request = await this.prepareRequest();
+    if (request === undefined) {
       this.resolveOutstanding(requestGeneration);
       return;
     }
 
     // Create AbortController for timeout
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), req.timeout || 8000);
+    const timeoutId = setTimeout(() => controller.abort(), request.timeout);
 
     try {
-      const response = await fetchUrl(fetch, url, {
-        headers: req.headers,
-        signal: controller.signal,
-      });
+      const fetched = await request.send(controller.signal);
+      if ("error" in fetched) throw fetched.error;
+      const response = fetched.response;
 
       clearTimeout(timeoutId);
 
@@ -319,6 +292,52 @@ export class PollingBase implements PollingService {
 
       this._awaitingFirstPollResult = false;
     }
+  }
+
+  /**
+   * The request for the context there is now, or undefined if preload() has dealt with it. It is made apart from poll(),
+   * which throws, as an error reporter can record the variables of a function that does, and the URL has the API key
+   * (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+   */
+  private async prepareRequest(): Promise<
+    { timeout: number; send: (signal: AbortSignal) => Promise<Fetched> } | undefined
+  > {
+    // the application's headers first, so the SDK's own protocol headers win
+    const headers: Record<string, string> = { ...(this._options.extraHeaders?.() ?? {}) };
+    if (this._header) headers["x-featurehub"] = this._header;
+    if (this._etag) headers["if-none-match"] = this._etag;
+
+    // we are not specifying the type as it forces us to bring in one of http or https
+    const req: FetchRequestOptions = {
+      method: "GET",
+      headers: headers,
+      protocol: this.uri.protocol,
+      host: this.uri.host,
+      hostname: this.uri.hostname,
+      port: this.uri.port,
+      path: this.uri.pathname,
+      // featurehub-protocol.yaml featurehub_edge.query_parameters: apiKey..., contextSha, sdk_version
+      search: `${this.uri.search}&contextSha=${this._shaHeader}&sdk_version=${SDK_VERSION}`,
+      timeout: this._options.timeout || 8000,
+    };
+
+    this._options.modifyRequestFunction?.(req);
+
+    // the SDK's own protocol header wins over an application's header of the same name
+    if (this._header) {
+      req.headers["x-featurehub"] = this._header;
+    }
+
+    const url = `${req.protocol}//${req.host}${req.path}${req.search}`;
+
+    if (await this.preload(req, url)) {
+      return undefined;
+    }
+
+    return {
+      timeout: req.timeout || 8000,
+      send: (signal) => fetchUrl(fetch, url, { headers: req.headers, signal }),
+    };
   }
 
   /**
@@ -536,11 +555,22 @@ export class FeatureHubPollingClient implements EdgeService {
     this._whenPollingCacheExpires = Date.now() - 100;
   }
 
-  private _initService(): void {
-    if (this._pollingService === undefined && this._startable) {
-      this._pollingService = FeatureHubPollingClient.pollingClientProvider(
+  private newService(frequency: number, callback: FeaturesFunction): PollingService {
+    try {
+      return FeatureHubPollingClient.pollingClientProvider(
         this._options,
         this._url,
+        frequency,
+        callback,
+      );
+    } catch (e) {
+      throw connectionFailure(this._url, e);
+    }
+  }
+
+  private _initService(): void {
+    if (this._pollingService === undefined && this._startable) {
+      this._pollingService = this.newService(
         this._frequency,
         // one that was closed with a request in flight: it is still used, until the context changes
         (e, source) => {
@@ -617,14 +647,9 @@ export class FeatureHubPollingClient implements EdgeService {
     // another change makes a request of its own, and nothing this one brings counts
     const change = this._contextChanges;
     const superseded = () => this._replaced || change !== this._contextChanges;
-    const service = FeatureHubPollingClient.pollingClientProvider(
-      this._options,
-      this._url,
-      0,
-      (e, source) => {
-        if (!superseded()) this.response(e, source);
-      },
-    );
+    const service = this.newService(0, (e, source) => {
+      if (!superseded()) this.response(e, source);
+    });
 
     try {
       await service.attributeHeader(header);

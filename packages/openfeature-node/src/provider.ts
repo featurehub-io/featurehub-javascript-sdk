@@ -150,8 +150,12 @@ export class FeatureHubProvider
     if (this.config) await this.onClose(); // as above
 
     const known = this.knownContext();
-    // a global context does not replace the one the application has built for its user
-    const initial = known && !hadUser && noUserKey ? known : context;
+    // a global context does not replace the one the application has built for its user. An anonymous user has no key
+    // either, so attributes given for one are theirs
+    const nothingNew =
+      noUserKey &&
+      (contextUser(known) !== undefined || contextSignature(context) === contextSignature({}));
+    const initial = known && !hadUser && nothingNew ? known : context;
     const signature = this.usableSignature(initial);
     const nobodyYet = !known && !hadUser && noUserKey;
     if (nobodyYet) this.noUserYet();

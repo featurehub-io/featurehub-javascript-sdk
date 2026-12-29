@@ -4,11 +4,13 @@ import {
   ClientFeatureRepository,
   EdgeFeatureHubConfig,
   FeatureHubEventSourceClient,
+  FeatureHubPollingClient,
   FeaturePostUpdater,
   featureSnapshotConfig,
   type FeatureState,
   FeatureValueType,
   fhLog,
+  InvalidConfigurationError,
   PollingBase,
   type RawUpdateFeatureListener,
   Readyness,
@@ -129,6 +131,48 @@ describe("what is logged", () => {
     expect(`${error} ${error.cause?.input}`).not.toMatch(secrets);
     expect(lines.join("\n")).toContain("https://omu.co");
     expect(lines.join("\n")).not.toMatch(secrets);
+  });
+
+  it.each<["restActive" | "streaming"]>([["restActive"], ["streaming"]])(
+    "does not have them when the host is not a valid URL, nor has the error (%s)",
+    async (mode) => {
+      const lines = recorded();
+      const providers = {
+        source: FeatureHubEventSourceClient.eventSourceProvider,
+        polling: FeatureHubPollingClient.pollingClientProvider,
+      };
+      FeatureHubEventSourceClient.eventSourceProvider = (url) => new URL(url) as any;
+      FeatureHubPollingClient.pollingClientProvider = (_options, url) => new URL(url) as any;
+      const invalid = () => {
+        const config = new EdgeFeatureHubConfig(host.replace("omu.co", "omu co"), apiKey);
+        return mode === "streaming" ? config.streaming() : config.restActive(60000);
+      };
+      const configs = [invalid(), invalid()] as const;
+      try {
+        await configs[0].newContext().build(); // logs why it failed
+        let error: any;
+        try {
+          configs[1].init();
+        } catch (e) {
+          error = e;
+        }
+        expect(error).toBeInstanceOf(InvalidConfigurationError);
+        expect(`${error} ${error.cause} ${error.input}`).not.toMatch(secrets);
+        expect(lines.join("\n")).toContain("the FeatureHub URL is not valid");
+        expect(lines.join("\n")).not.toMatch(secrets);
+      } finally {
+        configs.forEach((config) => config.forceClose());
+        FeatureHubEventSourceClient.eventSourceProvider = providers.source;
+        FeatureHubPollingClient.pollingClientProvider = providers.polling;
+      }
+    },
+  );
+
+  it("does not have them when updating a feature of a host that is not a valid URL", async () => {
+    const url = `${host.replace("omu.co", "omu co")}/features/${apiKey}/kwong_pastry`;
+    const error = await new FeaturePostUpdater().post(url, {}).catch((e) => e);
+    expect(error).toBeInstanceOf(InvalidConfigurationError);
+    expect(`${error} ${error.cause} ${error.input}`).not.toMatch(secrets);
   });
 
   it("does not have them when the answer is an error page that repeats the URL", () => {

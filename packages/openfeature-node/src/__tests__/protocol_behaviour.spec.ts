@@ -1067,6 +1067,21 @@ describe("a server-evaluated key whose user is known before the provider is init
     await provider.onClose();
   });
 
+  it("uses an anonymous user's new attributes, and keeps those it was built with if given none", async () => {
+    const changed = await given("");
+    await changed.provider.initialize({ plan: "paid" });
+    expect(await changed.read({ plan: "paid" })).toMatchObject({ value: "for plan=paid" });
+    expect(await changed.read(ling("paid"))).toMatchObject(REFUSED);
+    expect(changed.requests).toEqual(["plan=free", "plan=paid"]);
+    await changed.provider.onClose();
+
+    const kept = await given("");
+    await kept.provider.initialize(undefined);
+    expect(await kept.read({ plan: "free" })).toMatchObject({ value: "for plan=free" });
+    expect(new Set(kept.requests)).toEqual(new Set(["plan=free"]));
+    await kept.provider.onClose();
+  });
+
   it("does not take the features held for the user's plan to be another plan's", async () => {
     const { provider, silent, read } = await given("ling", 50);
     silent.add(PAID);
@@ -1090,6 +1105,39 @@ describe("a server-evaluated key whose user is known before the provider is init
     expect(config.closed).toBe(false);
     expect(await read(ling("free"))).toMatchObject({ value: `for ${FREE}` });
     expect(await read(orm)).toMatchObject(REFUSED);
+    expect(requests).toEqual(before);
+    await provider.onClose();
+  });
+
+  it("asks for the user's new plan when a flag is read, not when initialised while it is running", async () => {
+    const { provider, requests, read } = await given();
+    await provider.initialize(ling("free"));
+    const before = [...requests];
+    await provider.initialize(ling("paid"));
+    expect(requests).toEqual(before);
+    expect(await read(ling("paid"))).toMatchObject({ value: `for ${PAID}` });
+    expect(requests).toEqual([...before, PAID]);
+    await provider.onClose();
+  });
+
+  it.each<[string, (config: EdgeFeatureHubConfig) => void]>([
+    ["its connection has been closed", (config) => config.closeEdge()],
+    [
+      "its updates have stopped for good",
+      (config) => config.repository().notify(SSEResultState.Failure, null, "test"),
+    ],
+  ])("is still running when %s", async (_name, end) => {
+    const { config, provider, requests, read } = await given();
+    await provider.initialize(ling("free"));
+    end(config);
+    const before = [...requests];
+
+    await provider.initialize({});
+    await expect(provider.initialize(orm)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+    expect(config.closed).toBe(false);
+    expect(await read(ling("free"))).toMatchObject({ value: `for ${FREE}` });
     expect(requests).toEqual(before);
     await provider.onClose();
   });

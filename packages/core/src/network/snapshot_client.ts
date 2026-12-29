@@ -41,7 +41,10 @@ export interface FeatureSnapshotClientOptions {
   headers?: ExtraHeaders;
   /** abandon a request that takes longer than this (it is retried later) */
   requestTimeoutMs?: number;
-  /** the fetch to make requests with (one configured with a proxy, say); the global fetch by default */
+  /**
+   * the fetch to make requests with (one configured with a proxy, say); the global fetch by default. It is given the
+   * whole URL, which can have the user's context and a token in it, so take care with what it logs
+   */
   fetch?: typeof fetch;
 }
 
@@ -255,8 +258,28 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     };
   }
 
-  private async fetchSnapshot(): Promise<void> {
+  /**
+   * The request for the context there is now. It is made apart from fetchSnapshot(), which throws, as an error reporter
+   * can record the variables of a function that does, and the URL can have the user's context and a token
+   * (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+   */
+  private snapshotRequest() {
     const url = this._requestUrl;
+    return {
+      send: (signal: AbortSignal) =>
+        fetchUrl(this._fetch ?? globalThis.fetch, url, {
+          headers: this.requestHeaders(url),
+          signal,
+        }),
+      keepEtag: (etag: string | undefined) => {
+        this._etag = etag === undefined ? undefined : { url, etag };
+      },
+    };
+  }
+
+  private async fetchSnapshot(): Promise<void> {
+    // nothing here has the URL, as this is where the errors are thrown
+    const request = this.snapshotRequest();
     const change = this._contextChanges;
     // whatever it was answered with, a rejection included, was for an earlier context
     const superseded = () => this._replaced || change !== this._contextChanges;
@@ -267,11 +290,9 @@ export class FeatureSnapshotEdgeService implements EdgeService {
       : undefined;
 
     try {
-      const doFetch = this._fetch ?? globalThis.fetch;
-      const response = await fetchUrl(doFetch, url, {
-        headers: this.requestHeaders(url),
-        signal: controller.signal,
-      });
+      const fetched = await request.send(controller.signal);
+      if ("error" in fetched) throw fetched.error;
+      const response = fetched.response;
 
       if (superseded()) return;
 
@@ -302,7 +323,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
       const etag =
         response.headers.get("etag") ??
         (snapshot.sha === undefined ? undefined : `"${snapshot.sha}"`);
-      this._etag = etag === undefined ? undefined : { url, etag };
+      request.keepEtag(etag);
       this._nextAllowed = this.freshUntil(started);
       this._contextHeld = true;
       this._repository.notify(SSEResultState.Features, snapshot.features, SOURCE);
