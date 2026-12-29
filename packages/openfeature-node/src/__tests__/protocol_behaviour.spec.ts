@@ -1155,6 +1155,61 @@ describe("a server-evaluated key whose user is known before the provider is init
   });
 });
 
+describe("a provider initialised again while it is running", () => {
+  it.each([
+    ["default/env-ling/lingorm", false],
+    ["default/env-ling/ling*orm", false],
+    ["default/env-ling/lingorm", true], // its features came after its first initialisation had timed out
+    ["default/env-ling/ling*orm", true],
+  ])("keeps its connection and asks for nothing (%s, late: %s)", async (apiKey, late) => {
+    const configs: EdgeFeatureHubConfig[] = [];
+    const requests: string[] = [];
+    const answer = () =>
+      configs[0]!
+        .repository()
+        .notify(SSEResultState.Features, [feature("kwong_pastry", "char-siu")], "test");
+    const request = async (what: string) => {
+      requests.push(what);
+      if (!late) answer();
+    };
+    const provider = new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey,
+      waitForReadyMs: 50,
+      configFactory: () => {
+        const config = new EdgeFeatureHubConfig("http://localhost:8085", apiKey);
+        config.edgeServiceProvider(() => ({
+          contextChange: request,
+          clientEvaluated: () => apiKey.includes("*"),
+          requiresReplacementOnHeaderChange: () => false,
+          close: () => {},
+          poll: () => request("poll"),
+        }));
+        configs.push(config);
+        return config;
+      },
+    });
+    const ling = { targetingKey: "ling", plan: "free" };
+    const starting = provider.initialize(ling);
+    if (late) {
+      await expect(starting).rejects.toThrow("did not become ready");
+      answer();
+    }
+    await starting.catch(() => {});
+    const before = [...requests];
+
+    await provider.initialize({});
+    await provider.initialize(ling);
+    expect(configs.length).toBe(1);
+    expect(configs[0]!.closed).toBe(false);
+    expect(requests).toEqual(before);
+    expect(
+      await provider.resolveStringEvaluation("kwong_pastry", "tofu", ling, console),
+    ).toMatchObject({ value: "char-siu" });
+    await provider.onClose();
+  });
+});
+
 // featurehub-protocol.yaml providers.initialisation.first_request
 describe("the first request with a server-evaluated key", () => {
   const lings = { targetingKey: "ling", plan: "free" };

@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.28.1, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
+Follows FeatureHub protocol 1.28.2, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -46,7 +46,7 @@ Follows FeatureHub protocol 1.28.1, feature store 1.13.1, rollout strategies 2.1
 - Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
 - The local storage store ignores a late update that is older than what it holds, and does not store a lone update as if it were every feature.
 - Features that arrive just as the context changes are stored for the context they were evaluated for. If a feature listener changed the context, they were also taken for the new context's, so `build()` did not wait.
-- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor is an answer that cannot be read, and of the features received only their keys and versions are. The error for a Redis URL that is not valid does not have its password, and of an error Redis answers with, which can repeat it, only the code is logged (`ERR`, say). The text that comes with an HTTP status is not logged either, nor in `PollingError`'s message. The error for a FeatureHub URL that is not valid is an `InvalidConfigurationError` without the URL: it had the API key. Error reporters that record the local variables of the functions an error passes through no longer get the URL or the API key from a failed request.
+- URLs are logged without their query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor is an answer that cannot be read, and of the features received only their keys and versions are. The error for a Redis URL that is not valid does not have its password, and of an error Redis answers with, which can repeat it, only the code is logged (`ERR`, say). The text that comes with an HTTP status is not logged either, nor in `PollingError`'s message. The error for a FeatureHub URL that is not valid is an `InvalidConfigurationError` without the URL: it had the API key. Nothing is logged of a FeatureHub URL that is not valid, or has no `http://` or `https://`, as its password can be anywhere in it. Error reporters that record the local variables of the functions an error passes through no longer get the URL or the API key from a failed request.
 - A YAML store created once FeatureHub's features have arrived is ignored. It removed every feature that is not in its file. With a read-only config it is ignored once the shared store's features have been read.
 - `waitForReady` returns when the config is closed. It waited for its whole time.
 - With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once, and `initialize` fails at once if its only request does. A context change in the web provider ends then too, and setting the context again makes a new request.

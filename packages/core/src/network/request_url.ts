@@ -13,10 +13,17 @@ export function splitUrl(url: string): [base: string, query: string] {
 
 /**
  * A URL as it may be logged, whatever the level: without its query, which can hold the user's context and API keys, and
- * without a user and password (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+ * without a user and password (featurehub-protocol.yaml featurehub_edge.request_url.in_logs). In one that is not valid,
+ * or has no http:// or https://, a password can be anywhere, so nothing of it is logged.
  */
 export function loggableUrl(url: string): string {
-  return splitUrl(url)[0].replace(/^([^/]*\/\/)[^/]*@/, "$1");
+  const base = splitUrl(url)[0];
+  try {
+    if (/^https?:$/.test(new URL(base).protocol)) return base.replace(/^([^/]*\/\/)[^/]*@/, "$1");
+  } catch {
+    // it is not valid
+  }
+  return "(not a valid http or https URL)";
 }
 
 /**

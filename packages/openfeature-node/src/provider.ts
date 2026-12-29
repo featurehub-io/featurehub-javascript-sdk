@@ -127,6 +127,7 @@ export class FeatureHubProvider
   async initialize(context?: EvaluationContext): Promise<void> {
     const deadline = Date.now() + this.waitForReadyMs;
     if (this.clientEval) {
+      if (this.running) return; // for a second domain, say
       // evaluated locally, with a context created for each resolution: there is nothing to fetch first
       // initialised again without being closed, its first try having failed, say: that config is not used again
       if (this.config) await this.onClose();

@@ -168,6 +168,38 @@ describe("what is logged", () => {
     },
   );
 
+  it.each([
+    "omu.co/edge?token=chago", // the scheme is easily forgotten
+    "ling-user:ling-pass@omu.co/edge",
+    "//ling-user:ling-pass@omu.co/edge",
+    "http://ling-user:ling-pass/edge", // and so is the host after a password, which is then the port
+    "http://ling-user:ling-pass@omu co/edge",
+  ])("does not have them for the host %s", async (wrong) => {
+    const lines = recorded();
+    vi.stubGlobal("fetch", failingFetch);
+    const provider = FeatureHubEventSourceClient.eventSourceProvider;
+    FeatureHubEventSourceClient.eventSourceProvider = (url) =>
+      ({ url: new URL(url), addEventListener: () => {}, close: () => {} }) as any;
+    const polling = new EdgeFeatureHubConfig(wrong, apiKey).restActive(0);
+    const streaming = new EdgeFeatureHubConfig(wrong, apiKey).streaming();
+    const snapshot = featureSnapshotConfig({ url: wrong, intervalMs: 0 });
+    try {
+      // some of them wait for features that never come
+      for (const config of [polling, streaming, snapshot]) {
+        config
+          .newContext()
+          .build()
+          .catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 10));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.join("\n")).not.toMatch(secrets);
+    } finally {
+      [polling, streaming, snapshot].forEach((config) => config.forceClose());
+      FeatureHubEventSourceClient.eventSourceProvider = provider;
+    }
+  });
+
   it("does not have them when updating a feature of a host that is not a valid URL", async () => {
     const url = `${host.replace("omu.co", "omu co")}/features/${apiKey}/kwong_pastry`;
     const error = await new FeaturePostUpdater().post(url, {}).catch((e) => e);
