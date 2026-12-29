@@ -19,7 +19,12 @@ export function splitUrl(url: string): [base: string, query: string] {
 export function loggableUrl(url: string): string {
   const base = splitUrl(url)[0];
   try {
-    if (/^https?:$/.test(new URL(base).protocol)) return base.replace(/^([^/]*\/\/)[^/]*@/, "$1");
+    const { protocol, origin } = new URL(base);
+    if (/^https?:$/.test(protocol)) {
+      const path = base.trim().replace(/^https?:[/\\]*[^/\\]*/i, "");
+      // an @ there can come after a password that has a slash in it
+      return path.includes("@") ? origin : origin + path;
+    }
   } catch {
     // it is not valid
   }

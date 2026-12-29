@@ -174,6 +174,9 @@ describe("what is logged", () => {
     "//ling-user:ling-pass@omu.co/edge",
     "http://ling-user:ling-pass/edge", // and so is the host after a password, which is then the port
     "http://ling-user:ling-pass@omu co/edge",
+    "http://ling-user:1/ling-pass@omu.co/edge", // the password's start is a valid port, and its rest is the path
+    "http:/ling-user:ling-pass@omu.co/edge", // both are taken for http://
+    "http:ling-user:ling-pass@omu.co/edge",
   ])("does not have them for the host %s", async (wrong) => {
     const lines = recorded();
     vi.stubGlobal("fetch", failingFetch);
