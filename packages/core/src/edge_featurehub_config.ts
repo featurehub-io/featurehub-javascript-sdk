@@ -513,6 +513,10 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this;
   }
 
+  get builtContext(): ContextRecord | undefined {
+    return this._clientContext?.built;
+  }
+
   prepareConnection(): void {
     if (this._isClosed || this._initialized) return;
     this.repository();

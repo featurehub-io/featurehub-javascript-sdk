@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.27.0, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
+Follows FeatureHub protocol 1.28.0, feature store 1.13.1, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -22,6 +22,9 @@ Follows FeatureHub protocol 1.27.0, feature store 1.13.1, rollout strategies 2.1
 - `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
 
 - With a server-evaluated key, an OpenFeature provider that is closed and initialised again is still for the same user. Another user's context is refused with `INVALID_CONTEXT`, where it used to be accepted: **if your application initialises one provider object again for another user, create a new provider instead.** In Node, a provider that has had a user must be given their `targetingKey` when it is initialised again, in OpenFeature's global context for example.
+- With a server-evaluated key, an OpenFeature provider whose `configFactory` returns a config that already has its user is for that user. In Node, a failed `initialize` could leave it accepting a second user, who could be given the first one's values. Initialised with no `targetingKey`, the Node provider uses the context the config was built with, and it no longer takes the features held for that context to be those of another plan.
+- Initialising a Node provider that is already running does nothing, where it used to close its connection and make another. With a server-evaluated key, another user's context is refused.
+- After a first context that it could not use and then another, the web provider starts with the next valid one. It stayed in `ERROR`.
 - An OpenFeature provider that is initialised again without being closed, after its first try failed, closes the connection it had and uses the new one. With a server-evaluated key it never became ready.
 - With a server-evaluated key, `build()` for another user is rejected with `UserChangedError` once the config is closed too. It returned as if it had worked.
 - When the context changes quickly, streaming and polling no longer send one context's header with another's `contextSha`. A CDN could then have kept one user's features under another's address.

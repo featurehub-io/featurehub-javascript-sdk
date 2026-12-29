@@ -234,6 +234,8 @@ const provider = new FeatureHubProvider({
 });
 ```
 
+With a server-evaluated key, a config whose context you have already built (`config.newContext().userKey(…).build()`) already has its one user, and the provider is for them. Initialised with no `targetingKey`, it uses the context you built. Initialised with another user's, it fails with `INVALID_CONTEXT` and requests nothing.
+
 A value an interceptor supplies as a string is converted to the type you ask for.
 
 ### What stays with the SDK

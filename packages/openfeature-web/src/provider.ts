@@ -120,8 +120,13 @@ export class FeatureHubWebProvider
       return;
     }
 
+    let known: EvaluationContext | undefined;
     let signature: string;
     try {
+      contextSignature(context); // one FeatureHub cannot represent
+      if (this.user) this.usableSignature(context);
+      if (this.config) await this.onClose(); // as above
+      known = this.knownContext();
       signature = this.usableSignature(context);
     } catch (e) {
       // before anything connects
@@ -129,11 +134,10 @@ export class FeatureHubWebProvider
       throw e;
     }
     this.startsWithNextContext = false;
-    if (this.config) await this.onClose(); // as above
 
     const deadline = Date.now() + this.waitForReadyMs;
-    // active from the start, as features a store has are taken to be the first context's
-    this.activeSignature = signature;
+    // active from the start, as features held already are the known context's, and a store's are taken to be the first's
+    this.activeSignature = known ? contextSignature(known) : signature;
     const cfg = this.startConfig();
     await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
@@ -173,11 +177,11 @@ export class FeatureHubWebProvider
     } catch (e) {
       return this.refuseContext(e);
     }
+    this.contextInvalid = false;
     if (!cfg) {
       return this.startWith(newContext);
     }
 
-    this.contextInvalid = false;
     if (this.stopped) {
       // nothing can be fetched: the last features serve only the context they belong to
       this.activeSignature = signature;

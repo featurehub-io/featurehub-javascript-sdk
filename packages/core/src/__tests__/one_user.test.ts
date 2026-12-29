@@ -126,6 +126,16 @@ describe("a config with a server-evaluated key is for one user", () => {
     expect(headers).toEqual([LING]);
   });
 
+  it("says which context was last built, and so who the user is", async () => {
+    expect(config.builtContext).toBeUndefined();
+    const context = config.newContext().userKey("ling").attributeValue("plan", "free");
+    expect(config.builtContext).toBeUndefined();
+    await context.build();
+    expect(config.builtContext).toEqual({ userkey: "ling", plan: "free" });
+    context.attributeValue("plan", "paid");
+    expect(config.builtContext).toEqual({ userkey: "ling", plan: "free" });
+  });
+
   it("gives a new config once the shared one is closed, as another user needs", () => {
     const first = EdgeFeatureHubConfig.config("http://localhost", "default/tofu");
     expect(EdgeFeatureHubConfig.config("http://localhost", "default/tofu")).toBe(first);

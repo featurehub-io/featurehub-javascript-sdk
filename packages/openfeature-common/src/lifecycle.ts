@@ -171,6 +171,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   private readonly readOnly: boolean;
 
   protected config?: FeatureHubConfig;
+  /** a config that was not started, as its user is another than the context's: it waits for its own */
+  private unstarted?: FeatureHubConfig | undefined;
   /**
    * Features are held and resolve: readiness is Ready, or Stale (a context change in progress, or a
    * connection that stopped for good after delivering features; featurehub-protocol.yaml repository.readiness).
@@ -265,8 +267,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** Transport used when the options do not select one; undefined keeps the config's own mode. */
   protected abstract get defaultTransport(): Transport | undefined;
 
-  /** Creates the config, wires its listeners, applies the transport and starts the connection. */
-  protected startConfig(): FeatureHubConfig {
+  private newConfig(): FeatureHubConfig {
     const cfg = this.options.configFactory
       ? this.options.configFactory({ ...this.options, host: this.host, apiKey: this.apiKey })
       : this.createConfig();
@@ -276,6 +277,25 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         "The `configFactory` must return a read-only config (EdgeFeatureHubConfig.readOnly) in read-only mode.",
       );
     }
+    return cfg;
+  }
+
+  /**
+   * Server-evaluated keys: the context that the application has already built the config's connection for, which says
+   * who its one user is (featurehub-protocol.yaml one_user_enforced.known_before_initialisation). Undefined if none.
+   * @throws AnotherUserError if the provider is another user's
+   */
+  protected knownContext(): EvaluationContext | undefined {
+    const cfg = (this.unstarted ??= this.newConfig());
+    const known = cfg.builtContext as EvaluationContext | undefined; // undefined from SDK versions without it
+    if (known) this.usableSignature(known);
+    return known;
+  }
+
+  /** Creates the config, wires its listeners, applies the transport and starts the connection. */
+  protected startConfig(): FeatureHubConfig {
+    const cfg = this.unstarted ?? this.newConfig();
+    this.unstarted = undefined;
     this.config = cfg;
 
     if (this.apiKey === undefined) {
@@ -394,6 +414,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       if (this.user.key !== key) throw new AnotherUserError();
     }
     return signature;
+  }
+
+  /** it has started, and has features */
+  protected get running(): boolean {
+    return this.config !== undefined && this.started && this.ready;
   }
 
   /** it is closed, or has not been able to start again, and is still for the user it had */
@@ -609,8 +634,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.contextTimedOut = false;
     this.contextInvalid = false;
     this.sourceAnswered = false;
-    const cfg = this.config;
+    const cfg = this.config ?? this.unstarted;
     this.config = undefined;
+    this.unstarted = undefined;
     try {
       // forceClose tears down the edge, repository and usage adapter regardless
       // of any reference counting on a shared server-eval context

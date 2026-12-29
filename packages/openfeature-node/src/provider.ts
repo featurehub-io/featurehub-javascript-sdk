@@ -12,6 +12,7 @@ import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-node-sdk"
 import {
   type BaseProviderOptions,
   captureFeature,
+  contextSignature,
   contextUser,
   type FeatureEvaluation,
   FeatureHubProviderCore,
@@ -133,18 +134,31 @@ export class FeatureHubProvider
       return;
     }
 
-    // a context FeatureHub cannot represent fails before anything connects. It is active from the start, as
-    // features a store has are taken to be the first context's
-    const hadUser = this.user !== undefined;
-    const signature = this.usableSignature(context);
+    contextSignature(context); // a context FeatureHub cannot represent fails before anything connects
+    const noUserKey = contextUser(context) === undefined;
+    if (this.running) {
+      // for a second domain, say: nothing is fetched until a resolution needs it
+      // (featurehub-protocol.yaml one_user_enforced.already_running)
+      if (!noUserKey) this.usableSignature(context);
+      return;
+    }
+
     // often there is only a global context by now, so the first resolution says who the user is. One that had a user
     // before it was closed still has
-    const nobodyYet = !hadUser && contextUser(context) === undefined;
-    if (nobodyYet) this.noUserYet();
+    const hadUser = this.user !== undefined;
+    if (hadUser) this.usableSignature(context);
     if (this.config) await this.onClose(); // as above
-    this.activeSignature = signature;
+
+    const known = this.knownContext();
+    // a global context does not replace the one the application has built for its user
+    const initial = known && !hadUser && noUserKey ? known : context;
+    const signature = this.usableSignature(initial);
+    const nobodyYet = !known && !hadUser && noUserKey;
+    if (nobodyYet) this.noUserYet();
+    // active from the start, as features held already are the known context's, and a store's are taken to be the first's
+    this.activeSignature = known ? contextSignature(known) : signature;
     const cfg = this.startConfig();
-    const changed = this.changeContext(cfg, context);
+    const changed = this.changeContext(cfg, initial);
     if (nobodyYet) this.noUserYet(); // the shared context, which did not exist before, has been built with none
     await this.changeContextBy(deadline, cfg, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));

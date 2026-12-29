@@ -365,6 +365,13 @@ export class ServerEvalFeatureContext extends BaseClientContext {
     this._built = { user, attributes: new Map(this._attributes) };
   }
 
+  /** the context last built, which says who the one user is; undefined while nobody has */
+  get built(): ContextRecord | undefined {
+    if (!this._built) return undefined;
+    const { user, attributes } = this._built;
+    return { ...(user === undefined ? {} : { userkey: user }), ...Object.fromEntries(attributes) };
+  }
+
   /**
    * What was built had no user yet, rather than an anonymous one, so the next build() says who the user is.
    *

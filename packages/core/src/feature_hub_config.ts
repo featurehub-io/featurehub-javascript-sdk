@@ -242,6 +242,14 @@ export interface FeatureHubConfig {
   init(): FeatureHubConfig;
 
   /**
+   * With a server-evaluated key, the context the application last built, which says who the config's one user is.
+   * Undefined if it has built none.
+   *
+   * @internal for the OpenFeature providers
+   */
+  readonly builtContext?: ContextRecord | undefined;
+
+  /**
    * Creates the connection, as init() does, but asks for nothing: the first context to be built does, so with a
    * server-evaluated key no request is made without the user's context.
    *

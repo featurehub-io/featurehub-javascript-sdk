@@ -199,6 +199,8 @@ const provider = new FeatureHubWebProvider({
 });
 ```
 
+With a server-evaluated key, a config whose context you have already built (`config.newContext().userKey(…).build()`) already has its one user, so give OpenFeature the same user's context. Any other is refused, as above.
+
 A value an interceptor supplies as a string is converted to the type you ask for.
 
 ### React
