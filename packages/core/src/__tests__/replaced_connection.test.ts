@@ -12,8 +12,10 @@ import {
   FeatureHubPollingClient,
   type FeatureState,
   FeatureValueType,
+  type InternalFeatureRepository,
   PollingBase,
   Readyness,
+  SSEResultState,
   webCryptoHexHash,
 } from "../index";
 
@@ -120,6 +122,64 @@ describe("requests to FeatureHub", () => {
       reply(1, 200, [pastry("from the new one")]);
       await until(() => config.isReady);
       expect(config.repository().feature("kwong_pastry").value).toBe("from the new one");
+    });
+
+    it("drop the 236 of an answer whose features make a listener replace it", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+      config.restActive(60000);
+      let replaced = false;
+      config
+        .repository()
+        .feature("kwong_pastry")
+        .addListener(() => {
+          if (replaced) return;
+          replaced = true;
+          config.closeEdge();
+          config.restPassive(60000);
+          void config.newContext().build();
+        });
+      await config.newContext().build();
+      await until(() => requests.length === 1);
+      reply(0, 236, [pastry("from the old one")]);
+      await until(() => requests.length === 2);
+      await wait(30);
+      expect(replaced).toBe(true);
+      expect(config.environmentStale).toBe(false);
+
+      reply(1, 200, [pastry("from the new one", 2)]);
+      await until(() => config.repository().feature("kwong_pastry").value === "from the new one");
+      expect(config.isReady).toBe(true);
+    });
+
+    it.each([
+      ["when another connection replaces it", true, "first"],
+      ["unless nothing replaces it", false, "held back"],
+    ])("drop what catch-and-release held back, %s", async (_name, replaces, expected) => {
+      config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+      config.restPassive(60000);
+      await config.newContext().build();
+      await until(() => requests.length === 1);
+      reply(0, 200, [pastry("first")]);
+      await until(() => config.isReady);
+      const repository = config.repository() as InternalFeatureRepository;
+      repository.catchAndReleaseMode = true;
+      repository.notify(SSEResultState.Features, [pastry("held back", 2)], "polling");
+      expect(repository.feature("kwong_pastry").value).toBe("first");
+
+      config.closeEdge();
+      if (replaces) {
+        config.restActive(60000);
+        await config.newContext().build();
+        await until(() => requests.length === 2);
+      }
+      await repository.release();
+      expect(repository.feature("kwong_pastry").value).toBe(expected);
+      if (!replaces) return;
+
+      reply(1, 200, [pastry("from the new one", 3)]);
+      await wait(30);
+      await repository.release();
+      expect(repository.feature("kwong_pastry").value).toBe("from the new one");
     });
 
     it("are still used if nothing replaces it", async () => {

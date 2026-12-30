@@ -418,6 +418,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
     this._initialized = true;
 
+    if (this._closedEdgeServices.length > 0)
+      (repository ?? this.repository()).connectionReplaced?.();
     this._closedEdgeServices.forEach((closed) => closed.replaced?.());
     this._closedEdgeServices = [];
     this._edgeServices.push(es);

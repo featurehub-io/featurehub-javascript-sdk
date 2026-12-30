@@ -441,6 +441,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     );
   }
 
+  connectionReplaced(): void {
+    this._heldBack = undefined;
+  }
+
   receiverForContext(header: string): ContextReceiver {
     const change = this._contextChanges;
     const inTime = this._contextHeader === undefined || this._contextHeader === header;
