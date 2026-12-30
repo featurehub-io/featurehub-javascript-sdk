@@ -79,3 +79,38 @@ it.each<[string, (c: EdgeFeatureHubConfig) => unknown]>([
   expect(requests.length).toBe(3);
   expect(requests[2]!.header).toBe("plan=paid,userkey=ling");
 });
+
+it("starts afresh if its own had stopped for good", async () => {
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling",
+    configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+    pollIntervalMs: 60000,
+  });
+  const free = { targetingKey: "ling", plan: "free" };
+  const paid = { targetingKey: "ling", plan: "paid" };
+  OpenFeature.setContext(free);
+  const started = OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  await vi.waitFor(() => expect(requests.length).toBe(1));
+  requests[0]!.res.statusCode = 236;
+  await answer(1, "first");
+  await started;
+  await vi.waitFor(() => expect(client.providerStatus).toBe("STALE"));
+  expect(await client.getStringValue("kwong_pastry", "none", paid)).toBe("none");
+
+  config.closeEdge();
+  void config.newContext().build();
+  await vi.waitFor(() => expect(requests.length).toBe(2));
+  expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("first");
+  await answer(2, "second");
+  await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+  expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("second");
+
+  const read = client.getStringValue("kwong_pastry", "none", paid);
+  await answer(3, "third");
+  expect(await read).toBe("third");
+  expect(requests[2]!.header).toBe("plan=paid,userkey=ling");
+});

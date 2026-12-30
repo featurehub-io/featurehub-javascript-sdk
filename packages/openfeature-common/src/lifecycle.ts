@@ -202,8 +202,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   private sourceAnswered = false;
 
   private started = false;
-  /** the connection has stopped for good (connection failed, or environment stale) */
-  protected stopped = false;
+  /** the connection there is has stopped for good (connection failed, or environment stale); another may replace it */
+  protected get stopped(): boolean {
+    return this.config?.connectionFailed === true || this.config?.environmentStale === true;
+  }
+
   private staleEmitted = false;
   private lastReadiness: Readyness = Readyness.NotReady;
   /** key → the feature last seen, so polls that change nothing stay silent. */
@@ -372,7 +375,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const readiness = this.requestFailed
       ? cfg.readiness
       : await this.waitAskingAgain(cfg, waitMs, true);
-    const stopped = this.stopped || cfg.connectionFailed === true || cfg.environmentStale === true;
+    const stopped = cfg.connectionFailed === true || cfg.environmentStale === true;
 
     if (readiness === Readyness.Failed) {
       // nothing will make it ready: stop the connection rather than retry it for good
@@ -396,7 +399,6 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.started = true;
 
     if (stopped) {
-      this.stopped = true;
       // after the SDK's own READY, which it emits once initialize has resolved
       this.emitStaleLater(cfg, false);
     }
@@ -441,17 +443,25 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     cfg: FeatureHubConfig,
     context: EvaluationContext | undefined,
   ): Promise<unknown> {
-    const record = toContextRecord(context);
     this.activeSignature = contextSignature(context);
     this.contextChangedAt = Date.now();
     this.contextTimedOut = false;
 
+    return this.describeContext(cfg, context).build();
+  }
+
+  /** Gives the one context these attributes, without asking FeatureHub: the next connection's first request has them */
+  protected describeContext(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext | undefined,
+  ): ClientContext {
+    const record = toContextRecord(context); // it throws for one that cannot be used
     const ctx = (this.sharedContext ??= cfg.context({}));
     // the SDK's attributes setter merges into the attributes there are, and clear() leaves the user key
     ctx.userKey(undefined);
     ctx.clear();
     ctx.attributes = record;
-    return ctx.build();
+    return ctx;
   }
 
   /**
@@ -620,7 +630,6 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     // a provider initialised again starts afresh, with the new config's readiness and features
     this.ready = false;
     this.started = false;
-    this.stopped = false;
     this.staleEmitted = false;
     this.lastReadiness = Readyness.NotReady;
     this.seenFeatures.clear();
@@ -713,9 +722,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         // a full set, which is the active context's: the SDK discards one for an earlier context
         this.heldSignature = this.activeSignature;
         // a recovery from no features; not the end of a context change (Stale -> Ready), which kept resolving
-        if (this.started && !wasReady && !this.contextInvalid) {
+        // or from a connection that had stopped for good, now that another has brought features
+        if (this.started && (!wasReady || this.staleEmitted) && !this.contextInvalid) {
           this.eventSink.emit(PROVIDER_READY, { message: "FeatureHub repository is ready" });
         }
+        this.staleEmitted = false;
         break;
       case Readyness.Stale:
         // the features are still held and resolved: a context change in progress (no event), or a connection
@@ -738,7 +749,6 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   }
 
   private onConnectionStopped(): void {
-    this.stopped = true;
     if (this.started) {
       this.emitStale();
     }

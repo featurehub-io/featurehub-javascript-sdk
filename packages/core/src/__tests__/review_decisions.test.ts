@@ -16,6 +16,7 @@ import {
   Readyness,
   SSEResultState,
 } from "../index";
+import { parseUrl } from "../network/request_url";
 
 const feature = (id: string, key: string, value: string): FeatureState =>
   ({ id, key, version: 1, type: FeatureValueType.String, value, l: false }) as FeatureState;
@@ -182,6 +183,9 @@ describe("what is logged", () => {
     "//ling-pass/edge",
     "http:/ling-user:ling-pass@omu.co/edge", // both are taken for http://
     "http:ling-user:ling-pass@omu.co/edge",
+    "http://ling-pass%C3%A9/edge", // a parser decodes the host name
+    "http://ling-pass%41.co/edge",
+    "http://ling-pass%40omu.co/edge",
   ])("does not have them for the host %s", async (wrong) => {
     const lines = recorded();
     vi.stubGlobal("fetch", failingFetch);
@@ -206,6 +210,16 @@ describe("what is logged", () => {
       [polling, streaming, snapshot].forEach((config) => config.forceClose());
       FeatureHubEventSourceClient.eventSourceProvider = provider;
     }
+  });
+
+  it("still takes a % in a user name, password, path and query", () => {
+    for (const url of [
+      "http://ling%40omu:ling%2Fpass@omu.co/a%20b?token=%41",
+      "http://omu.co?token=ling@%41",
+    ]) {
+      expect(parseUrl(url).hostname).toBe("omu.co");
+    }
+    expect(() => parseUrl("http://ling@omu%41.co")).toThrow(InvalidConfigurationError);
   });
 
   it("does not have them when updating a feature of a host that is not a valid URL", async () => {

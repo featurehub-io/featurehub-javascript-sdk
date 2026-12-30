@@ -36,8 +36,8 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
 
   /**
    * Called when a connection is made in place of a closed one. What the closed one brought and catch-and-release still
-   * holds back is dropped, as the new one brings every feature again
-   * (featurehub-protocol.yaml transport.replaced_connection).
+   * holds back is dropped, as the new one brings every feature again, and that it stopped for good is forgotten: the
+   * features held are Stale until the new one brings its own (featurehub-protocol.yaml transport.replaced_connection).
    */
   connectionReplaced?(): void;
 

@@ -64,6 +64,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _contextChanging = false;
   private _connectionFailed = false;
   private _environmentStale = false;
+  // counts the connections that took another's place: what an earlier one was told is no longer true
+  private _replacements = 0;
+  private _readinessBroadcasts = 0;
   // indexed by key as that what the user cares about
   private features = new Map<string, FeatureStateBaseHolder>();
   private readynessState: Readyness = Readyness.NotReady;
@@ -257,6 +260,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             }
             if (this.hasReceivedInitialState && catches && !this._contextChanging) {
               this._holdBack(features, origin);
+              // the first since a connection that had stopped for good was replaced
+              if (this.setReadiness(this.readinessAfterFullSet())) {
+                this.broadcastReadynessState(false);
+              }
             } else {
               if (this._contextChanging) {
                 // for the previous context: releasing them would put its values back
@@ -404,8 +411,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     ListenerUtils.removeListener(this._connectionEventListeners, listener);
   }
 
-  private broadcastConnectionEvent(event: ConnectionEvent): void {
-    this._connectionEventListeners.forEach((l) => this.tellConnectionEvent(l, event));
+  /** a listener told of it may replace the connection, and then it is not true for those after it */
+  private broadcastConnectionEvent(event: ConnectionEvent, replacements: number): void {
+    for (const [handle, listener] of [...this._connectionEventListeners]) {
+      if (replacements !== this._replacements) return;
+      if (this._connectionEventListeners.has(handle)) this.tellConnectionEvent(listener, event);
+    }
   }
 
   private tellConnectionEvent(listener: ConnectionEventListener, event: ConnectionEvent): void {
@@ -442,7 +453,13 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   connectionReplaced(): void {
+    this._replacements++;
     this._heldBack = undefined;
+    this._connectionFailed = false;
+    this._environmentStale = false;
+    if (this.readynessState === Readyness.Failed && this.setReadiness(Readyness.NotReady)) {
+      this.broadcastReadynessState(false);
+    }
   }
 
   receiverForContext(header: string): ContextReceiver {
@@ -484,6 +501,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     if (this._environmentStale) return;
 
     this._environmentStale = true;
+    const replacements = this._replacements;
     fhLog.trace("environment is stale, no more updates will arrive");
 
     if (this.hasReceivedInitialState && this.setReadiness(Readyness.Stale)) {
@@ -491,7 +509,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     }
 
     // its own event, whatever readiness did (it may already be Stale, during a context change)
-    this.broadcastConnectionEvent(ConnectionEvent.EnvironmentStale);
+    this.broadcastConnectionEvent(ConnectionEvent.EnvironmentStale, replacements);
   }
 
   /**
@@ -502,6 +520,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     if (this._connectionFailed) return;
 
     this._connectionFailed = true;
+    const replacements = this._replacements;
 
     const readiness = this.hasReceivedInitialState ? Readyness.Stale : Readyness.Failed;
     if (this.setReadiness(readiness) && !this._catchAndReleaseMode) {
@@ -509,12 +528,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     }
 
     // its own event, whatever readiness did (it may already be Stale, during a context change)
-    this.broadcastConnectionEvent(ConnectionEvent.ConnectionFailed);
+    this.broadcastConnectionEvent(ConnectionEvent.ConnectionFailed, replacements);
   }
 
   private readinessAfterFullSet(): Readyness {
     if (this.readynessState === Readyness.Failed) {
-      return Readyness.Failed; // final
+      return Readyness.Failed; // final, for this connection
     }
 
     // they are already the previous context's, or nothing will bring them up to date again
@@ -546,7 +565,11 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       this._usageStreams.values().forEach((v) => v(ready));
     }
 
-    this._readinessListeners.forEach((l) => l(this.readynessState, firstState));
+    const broadcast = ++this._readinessBroadcasts;
+    this._readinessListeners.forEach((l) => {
+      // one of them may have changed it, and then every one has been told, but not that these are the first features
+      if (firstState || broadcast === this._readinessBroadcasts) l(this.readynessState, firstState);
+    });
   }
 
   public simpleFeatures(): Map<string, string | undefined> {

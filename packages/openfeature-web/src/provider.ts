@@ -185,6 +185,7 @@ export class FeatureHubWebProvider
     if (this.stopped) {
       // nothing can be fetched: the last features serve only the context they belong to
       this.activeSignature = signature;
+      this.describeContext(cfg, newContext);
     } else if (signature !== this.activeSignature || signature !== this.heldSignature) {
       return this.reconcile(cfg, newContext, signature);
     }

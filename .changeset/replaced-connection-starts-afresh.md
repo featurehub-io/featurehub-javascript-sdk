@@ -1,0 +1,15 @@
+---
+"featurehub-javascript-core-sdk": minor
+"featurehub-javascript-client-sdk": patch
+"featurehub-javascript-node-sdk": patch
+"featurehub-openfeature-common": patch
+"featurehub-openfeature-web-sdk": patch
+"featurehub-openfeature-node-sdk": patch
+---
+
+Follows FeatureHub protocol 1.28.6:
+
+- A connection made after `closeEdge()` starts afresh if the old one had been rejected, or its environment was stale. `connectionFailed` and `environmentStale` are `false` again, readiness is `Ready` once its features arrive, and an OpenFeature provider that was `STALE` is `READY`. They stayed as they were for good, and with passive polling nothing was asked for again. If the new connection stops too, the listeners are told again.
+- If a listener that is told of a stopped connection replaces it, the listeners after it are no longer told of the old one.
+- A web provider whose context changed while its connection was stopped asks for that context's features once there is a new one.
+- A FeatureHub URL whose host name has a `%` in it is refused as not valid. It was decoded, and logged. An IPv6 address, a user name, a password, a path and a query can still have one.

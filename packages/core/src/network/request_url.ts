@@ -12,6 +12,22 @@ export function splitUrl(url: string): [base: string, query: string] {
 }
 
 /**
+ * new URL, which also refuses a host name with a % in it, as the parser would decode it: only an IPv6 address, in
+ * brackets, can have one (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+ */
+export function parseUrl(url: string): URL {
+  const parsed = new URL(url);
+  // a parser takes out tabs and line breaks, and takes a backslash for a /
+  const authority =
+    /^\s*[a-z][a-z0-9+.-]*:[\\/]*([^\\/?#]*)/i.exec(url.replace(/[\t\r\n]/g, ""))?.[1] ?? "";
+  const host = authority.substring(authority.lastIndexOf("@") + 1);
+  if (!host.startsWith("[") && host.includes("%")) {
+    throw new InvalidConfigurationError("the FeatureHub URL is not valid");
+  }
+  return parsed;
+}
+
+/**
  * A URL as it may be logged, whatever the level: only its scheme, host and port. Its query can hold the user's context and
  * API keys, and its path the rest of a password that has a slash in it, as in http://user:1/rest@host
  * (featurehub-protocol.yaml featurehub_edge.request_url.in_logs). In one that is not valid, or has no http:// or https://,
@@ -19,7 +35,7 @@ export function splitUrl(url: string): [base: string, query: string] {
  */
 export function loggableUrl(url: string): string {
   try {
-    const { protocol, origin } = new URL(splitUrl(url)[0]);
+    const { protocol, origin } = parseUrl(splitUrl(url)[0]);
     if (/^https?:$/.test(protocol)) return origin;
   } catch {
     // it is not valid
@@ -33,7 +49,7 @@ export function loggableUrl(url: string): string {
  */
 export function connectionFailure(url: string, e: unknown): unknown {
   try {
-    new URL(url);
+    parseUrl(url);
     return e;
   } catch {
     return new InvalidConfigurationError("the FeatureHub URL is not valid");
@@ -57,6 +73,11 @@ export function fetchUrl(doFetch: typeof fetch, url: string, init: RequestInit):
       error: new Error(`the request to ${loggableUrl(url)} failed: the URL is not valid`),
     };
   };
+  try {
+    parseUrl(url);
+  } catch (e) {
+    return Promise.resolve({ error: connectionFailure(url, e) });
+  }
   try {
     return doFetch(url, init).then((response) => ({ response }), failed);
   } catch (e) {

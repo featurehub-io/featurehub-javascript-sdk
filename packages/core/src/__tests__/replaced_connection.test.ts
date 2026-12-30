@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type ClientEvalFeatureContext,
+  type ConnectionEvent,
   contextSha,
   type CryptoProvider,
   EdgeFeatureHubConfig,
@@ -78,6 +79,36 @@ describe("requests to FeatureHub", () => {
     FeatureHubEventSourceClient.contextHash = original.hash;
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
+  });
+
+  // featurehub-protocol.yaml conformance passive-read-as-a-request-ends
+  it.each([60000, 0])("are not made by a read just as one ends (interval %d)", async (interval) => {
+    config = new EdgeFeatureHubConfig(url, "default/ling");
+    config.restPassive(interval);
+    const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+    let reading = true;
+    const reads = (async () => {
+      while (reading) {
+        for (let i = 0; i < 100; i++) {
+          context.feature("kwong_pastry").getString();
+          await Promise.resolve();
+        }
+        await new Promise((r) => setImmediate(r));
+      }
+    })();
+    try {
+      for (const [n, plan] of ["free", "paid"].entries()) {
+        void context.attributeValue("plan", [plan]).build();
+        await until(() => requests.length === n + 1);
+        reply(n, 200, [pastry(plan)]);
+        await until(() => config.isReady);
+        await wait(50);
+        expect(requests.length).toBe(n + 1);
+      }
+    } finally {
+      reading = false;
+      await reads;
+    }
   });
 
   // featurehub-protocol.yaml transport.replaced_connection
@@ -180,6 +211,147 @@ describe("requests to FeatureHub", () => {
       await wait(30);
       await repository.release();
       expect(repository.feature("kwong_pastry").value).toBe("from the new one");
+    });
+
+    describe("that had stopped for good", () => {
+      const start = async (key: string, status: number, featuresFirst: boolean) => {
+        config = new EdgeFeatureHubConfig(url, key);
+        config.restPassive(0);
+        const readiness: Readyness[] = [];
+        const events: ConnectionEvent[] = [];
+        config.addReadinessListener((r) => readiness.push(r));
+        config.addConnectionEventListener((e) => events.push(e));
+        const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+        void context.build();
+        await until(() => requests.length === 1);
+        if (featuresFirst) {
+          reply(0, 200, [pastry("first")]);
+          await until(() => config.isReady);
+          await reconnect(2);
+        }
+        reply(requests.length - 1, status, [pastry("last", 2)]);
+        await until(() => events.length === 1);
+        return { context, readiness, events };
+      };
+      const reconnect = async (count: number) => {
+        config.closeEdge();
+        config.restPassive(60000);
+        void config.newContext().build();
+        await until(() => requests.length === count);
+      };
+
+      it.each([
+        ["default/ling*kwong", 403],
+        ["default/ling*kwong", 236],
+        ["default/ling", 403],
+        ["default/ling", 236],
+      ])("start afresh after features, with %s and a %d", async (key, status) => {
+        const { context, readiness, events } = await start(key, status, true);
+        expect(config.readiness).toBe(Readyness.Stale);
+        const held = status === 236 ? "last" : "first";
+
+        await reconnect(3);
+        expect(config.connectionFailed || config.environmentStale).toBe(false);
+        expect(config.readiness).toBe(Readyness.Stale);
+        expect(config.repository().feature("kwong_pastry").value).toBe(held);
+
+        reply(2, 200, [pastry("from the new one", 3)]);
+        await until(() => config.isReady);
+        expect(readiness.slice(-2)).toEqual([Readyness.Stale, Readyness.Ready]);
+        expect(config.repository().feature("kwong_pastry").value).toBe("from the new one");
+
+        if (!config.clientEvaluated()) {
+          void context.attributeValue("plan", ["paid"]).build();
+          await until(() => requests.length === 4);
+          expect(requests[3]!.header).toBe("plan=paid,userkey=ling");
+          reply(3, 200, [pastry("paid", 3)]);
+          await until(() => config.isReady);
+        }
+
+        // the listeners are told again
+        await reconnect(requests.length + 1);
+        reply(requests.length - 1, 403);
+        await until(() => events.length === 2);
+        expect(config.readiness).toBe(Readyness.Stale);
+      });
+
+      it("start afresh before any features", async () => {
+        const { readiness } = await start("default/ling*kwong", 403, false);
+        expect(config.readiness).toBe(Readyness.Failed);
+        await reconnect(2);
+        expect(config.readiness).toBe(Readyness.NotReady);
+        const ready = config.waitForReady(2000);
+        reply(1, 200, [pastry("from the new one")]);
+        expect(await ready).toBe(Readyness.Ready);
+        expect(readiness.slice(-3)).toEqual([
+          Readyness.Failed,
+          Readyness.NotReady,
+          Readyness.Ready,
+        ]);
+      });
+
+      it("start afresh when catch-and-release holds the features back", async () => {
+        await start("default/ling*kwong", 403, true);
+        config.repository().catchAndReleaseMode = true;
+        await reconnect(3);
+        reply(2, 200, [pastry("from the new one", 3)]);
+        await until(() => config.isReady);
+        expect(config.repository().feature("kwong_pastry").value).toBe("first");
+      });
+
+      it("are asked for again by a read, with passive polling", async () => {
+        await start("default/ling*kwong", 403, true);
+        await reconnect(3);
+        reply(2, 200, [pastry("from the new one", 3)]);
+        await until(() => config.isReady);
+        const later = Date.now() + 60001;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+        try {
+          config.newContext().feature("kwong_pastry").getString();
+          await wait(50);
+          expect(requests.length).toBe(4);
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
+      it.each(["connection", "readiness"])(
+        "are not told to the listeners after a %s listener that replaces it",
+        async (kind) => {
+          config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+          config.restPassive(0);
+          let replaced = false;
+          const replace = () => {
+            if (replaced || !(config.connectionFailed || config.readiness === Readyness.Failed))
+              return;
+            replaced = true;
+            config.closeEdge();
+            void config.newContext().build();
+          };
+          if (kind === "connection") config.addConnectionEventListener(replace);
+          else config.addReadinessListener(replace);
+          const events: ConnectionEvent[] = [];
+          const readiness: Readyness[] = [];
+          config.addConnectionEventListener((e) => events.push(e));
+          config.addReadinessListener((r) => readiness.push(r));
+
+          await config.newContext().build();
+          await until(() => requests.length === 1);
+          reply(0, 403);
+          await until(() => requests.length === 2);
+          await wait(20);
+          expect(events).toEqual([]);
+          expect(readiness.at(-1)).toBe(Readyness.NotReady);
+          if (kind === "readiness") {
+            expect(readiness).toEqual([Readyness.NotReady, Readyness.NotReady]);
+          }
+
+          reply(1, 403);
+          await until(() => events.length > 0);
+          await wait(20);
+          expect(events.length).toBe(1);
+        },
+      );
     });
 
     it("are still used if nothing replaces it", async () => {

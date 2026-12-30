@@ -1,7 +1,7 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { OpenFeature } from "@openfeature/web-sdk";
+import { OpenFeature, ProviderEvents } from "@openfeature/web-sdk";
 import { EdgeFeatureHubConfig, FeatureValueType } from "featurehub-javascript-client-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -73,4 +73,38 @@ it("carries on with the connection that replaces its own", async () => {
   await new Promise((r) => setTimeout(r, 30));
   expect(requests.length).toBe(3);
   expect(requests[2]!.header).toBe("plan=paid,userkey=ling");
+});
+
+it("starts afresh if its own had stopped for good, for the plan the user has by then", async () => {
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubWebProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling",
+    configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+    pollIntervalMs: 60000,
+  });
+  await OpenFeature.setContext({ targetingKey: "ling", plan: "free" });
+  const started = OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  await vi.waitFor(() => expect(requests.length).toBe(1));
+  requests[0]!.res.statusCode = 236;
+  await answer(1, "free");
+  await started;
+  await vi.waitFor(() => expect(client.providerStatus).toBe("STALE"));
+
+  await OpenFeature.setContext({ targetingKey: "ling", plan: "paid" });
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("none");
+  await vi.waitFor(() => expect(client.providerStatus).toBe("STALE"));
+  const told: string[] = [];
+  client.addHandler(ProviderEvents.Ready, () => void told.push("ready"));
+  client.addHandler(ProviderEvents.Error, () => void told.push("error"));
+
+  config.closeEdge();
+  void config.newContext().build();
+  await answer(2, "paid");
+  await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+  expect(requests[1]!.header).toBe("plan=paid,userkey=ling");
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("paid");
+  expect(told).toEqual(["ready"]);
 });

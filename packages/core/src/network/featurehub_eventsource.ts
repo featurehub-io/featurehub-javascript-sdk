@@ -11,7 +11,7 @@ import { Readyness } from "../featurehub_repository";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureState, SSEResultState } from "../models";
 import { contextSha, type CryptoProvider, webCryptoHexHash } from "../context_header";
-import { connectionFailure, encodeQueryComponent, loggableUrl } from "./request_url";
+import { connectionFailure, encodeQueryComponent, loggableUrl, parseUrl } from "./request_url";
 
 export declare class EventSource {
   static readonly CLOSED: number;
@@ -295,6 +295,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
 
     this.connectionStarted();
     try {
+      parseUrl(url);
       return { eventSource: FeatureHubEventSourceClient.eventSourceProvider(url, options) };
     } catch (e) {
       return { error: connectionFailure(url, e) };

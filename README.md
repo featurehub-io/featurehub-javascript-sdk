@@ -382,7 +382,14 @@ await fhConfig.newContext().build(); // connects again
 ```
 
 The contexts and OpenFeature providers you already have carry on with the new connection. With a server evaluated key,
-`newContext()` gives you your one user's context, with its attributes as they are. Once the config itself is closed,
+`newContext()` gives you your one user's context, with its attributes as they are.
+
+If the old connection had stopped for good (`connectionFailed` or `environmentStale`), a new one starts afresh: both are
+`false` again as soon as it is made. The features held stay in use, and readiness is `Stale` (or `NotReady`, if there are
+none) until the new connection's features arrive, when it is `Ready`. If the new one stops too, connection event listeners
+are told again.
+
+Once the config itself is closed,
 with `close()`, nothing connects again: create a new one.
 
 #### Sending extra headers

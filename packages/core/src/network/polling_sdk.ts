@@ -15,7 +15,7 @@ import {
   parseJson,
   SDK_VERSION,
 } from "./common";
-import { connectionFailure, type Fetched, fetchUrl, loggableUrl } from "./request_url";
+import { connectionFailure, type Fetched, fetchUrl, loggableUrl, parseUrl } from "./request_url";
 
 export interface PollingService {
   get frequency(): number;
@@ -104,7 +104,7 @@ export class PollingBase implements PollingService {
     this._callback = callback;
     this._busy = false;
     this._hexHash = hexHash;
-    this.uri = new URL(this.url);
+    this.uri = parseUrl(this.url);
     this._options = options;
   }
 
