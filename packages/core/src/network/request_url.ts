@@ -12,19 +12,15 @@ export function splitUrl(url: string): [base: string, query: string] {
 }
 
 /**
- * A URL as it may be logged, whatever the level: without its query, which can hold the user's context and API keys, and
- * without a user and password (featurehub-protocol.yaml featurehub_edge.request_url.in_logs). In one that is not valid,
- * or has no http:// or https://, a password can be anywhere, so nothing of it is logged.
+ * A URL as it may be logged, whatever the level: only its scheme, host and port. Its query can hold the user's context and
+ * API keys, and its path the rest of a password that has a slash in it, as in http://user:1/rest@host
+ * (featurehub-protocol.yaml featurehub_edge.request_url.in_logs). In one that is not valid, or has no http:// or https://,
+ * a password can be anywhere, so nothing of it is logged.
  */
 export function loggableUrl(url: string): string {
-  const base = splitUrl(url)[0];
   try {
-    const { protocol, origin } = new URL(base);
-    if (/^https?:$/.test(protocol)) {
-      const path = base.trim().replace(/^https?:[/\\]*[^/\\]*/i, "");
-      // an @ there can come after a password that has a slash in it
-      return path.includes("@") ? origin : origin + path;
-    }
+    const { protocol, origin } = new URL(splitUrl(url)[0]);
+    if (/^https?:$/.test(protocol)) return origin;
   } catch {
     // it is not valid
   }

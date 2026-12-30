@@ -175,6 +175,11 @@ describe("what is logged", () => {
     "http://ling-user:ling-pass/edge", // and so is the host after a password, which is then the port
     "http://ling-user:ling-pass@omu co/edge",
     "http://ling-user:1/ling-pass@omu.co/edge", // the password's start is a valid port, and its rest is the path
+    "http://ling-user:1/ling-pass?chago@omu.co/edge", // or its rest is split by a ? or #
+    "http://ling-user:1/ling-pass#chago@omu.co/edge",
+    "http://ling-user:1/ling-pass%40omu.co/edge",
+    "ling-user://ling-pass/edge", // the password is taken for the host name
+    "//ling-pass/edge",
     "http:/ling-user:ling-pass@omu.co/edge", // both are taken for http://
     "http:ling-user:ling-pass@omu.co/edge",
   ])("does not have them for the host %s", async (wrong) => {

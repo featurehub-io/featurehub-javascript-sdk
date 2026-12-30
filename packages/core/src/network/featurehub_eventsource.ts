@@ -291,7 +291,7 @@ export class FeatureHubEventSourceClient implements EdgeService {
       `contextSha=${this._contextSha}&sdk_version=${SDK_VERSION}`;
 
     // the path ends with the API key
-    fhLog.trace("listening at ", loggableUrl(url).split("/features/")[0]);
+    fhLog.trace("listening at ", loggableUrl(url));
 
     this.connectionStarted();
     try {
