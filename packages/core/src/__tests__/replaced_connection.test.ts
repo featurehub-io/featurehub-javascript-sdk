@@ -354,6 +354,40 @@ describe("requests to FeatureHub", () => {
       );
     });
 
+    it("are used if the application's provider gives the same one again", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      const repository = config.repository() as InternalFeatureRepository;
+      let closed = false;
+      const same = {
+        contextChange: () => Promise.resolve(void (closed = false)),
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => void (closed = true),
+        replaced: () => void (closed = true),
+        poll: () => Promise.resolve(),
+      };
+      const send = (features: FeatureState[]) => {
+        if (!closed) repository.notify(SSEResultState.Features, features, "omu");
+      };
+      // it opens as it is made, before it is told of the context
+      config.edgeServiceProvider(() => {
+        closed = false;
+        return same;
+      });
+      const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+      void context.build();
+      send([pastry("free")]);
+      expect(repository.feature("kwong_pastry").value).toBe("free");
+
+      const replaced = vi.spyOn(same, "replaced");
+      config.closeEdge();
+      void config.newContext().attributeValue("plan", ["paid"]).build();
+      await wait(10);
+      send([pastry("paid")]);
+      expect(replaced).not.toHaveBeenCalled();
+      expect(repository.feature("kwong_pastry").value).toBe("paid");
+    });
+
     it("are still used if nothing replaces it", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
       config.restActive(60000);

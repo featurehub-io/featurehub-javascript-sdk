@@ -13,3 +13,4 @@ Follows FeatureHub protocol 1.28.6:
 - If a listener that is told of a stopped connection replaces it, the listeners after it are no longer told of the old one.
 - A web provider whose context changed while its connection was stopped asks for that context's features once there is a new one.
 - A FeatureHub URL whose host name has a `%` in it is refused as not valid. It was decoded, and logged. An IPv6 address, a user name, a password, a path and a query can still have one.
+- An application's own edge service provider can return the same edge service each time. If that had a `replaced()`, it was told that it had been replaced by itself, so it could stop bringing features.
