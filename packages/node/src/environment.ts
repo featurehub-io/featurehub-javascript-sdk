@@ -10,6 +10,8 @@ export interface NodeEnvironmentSettings {
   edgeUrl?: string;
   /** FEATUREHUB_CLIENT_API_KEY, or else FEATUREHUB_SERVER_API_KEY */
   apiKey?: string;
+  /** FEATUREHUB_CLIENT_API_KEY alone, for read-only mode */
+  clientApiKey?: string;
   /** FEATUREHUB_POLLING_REQ_TIMEOUT: how long a polling request may take */
   pollingRequestTimeoutMs?: number;
   /** FEATUREHUB_SSE_CONNECT_TIMEOUT: how long opening the stream may take */
@@ -57,7 +59,10 @@ export function nodeEnvironment(env: Environment): NodeEnvironmentSettings {
   const edgeUrl = value(env, "FEATUREHUB_EDGE_URL");
   if (edgeUrl !== undefined) settings.edgeUrl = edgeUrl;
 
-  const apiKey = value(env, "FEATUREHUB_CLIENT_API_KEY") ?? value(env, "FEATUREHUB_SERVER_API_KEY");
+  const clientApiKey = value(env, "FEATUREHUB_CLIENT_API_KEY");
+  if (clientApiKey !== undefined) settings.clientApiKey = clientApiKey;
+
+  const apiKey = clientApiKey ?? value(env, "FEATUREHUB_SERVER_API_KEY");
   if (apiKey !== undefined) settings.apiKey = apiKey;
 
   const requestTimeout = duration("FEATUREHUB_POLLING_REQ_TIMEOUT");

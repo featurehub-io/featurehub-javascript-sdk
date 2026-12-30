@@ -8,6 +8,7 @@ export * from "./edge_service";
 export * from "./environment";
 export * from "./evaluated_feature";
 export * from "./feature_hub_config";
+export * from "./feature_set";
 export * from "./feature_snapshot";
 export * from "./feature_state";
 export * from "./feature_state_holders";

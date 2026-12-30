@@ -13,6 +13,7 @@ import {
   type ReactNode,
   useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from "react";
 
@@ -58,7 +59,8 @@ type Props = {
  *
  * @param {string} url - the url of the FeatureHub instance (required)
  * @param {string} apiKey - the apiKey key to use. Make sure it is the server-eval key! (required)
- * @param {string} userKey - the optional userKey to add user information to the FeatureHub context (optional)
+ * @param {string} userKey - the optional userKey to add user information to the FeatureHub context (optional). With a
+ * server-eval key a config is for one user, so a change of userKey closes it and creates a new one
  * @param {number} pollInterval - the desired polling interval (ms) to check for value updates (optional -- default 60 seconds)
  * @param {string} connectionType - rest-active, rest-passive, streaming, defaults to rest-active
  * @param {boolean} waitForReady - wait for readyness before rendering children
@@ -77,6 +79,10 @@ const FeatureHub: FC<Props> = ({
   children,
 }: Props) => {
   const useSharedConfiguration = fh.isCompletelyConfigured();
+  const user = (username ?? userKey) || undefined;
+  // a server-evaluated key's config is for one user, so another user (or signing in or out) needs a new one
+  const configUser = apiKey?.includes("*") ? undefined : user;
+  const own = useRef<{ config: FeatureHubConfig; user: string | undefined }>(undefined);
 
   const { config, client } = useMemo(() => {
     if (useSharedConfiguration) {
@@ -86,7 +92,11 @@ const FeatureHub: FC<Props> = ({
 
     fhLog.log("FeatureHub React SDK: Creating config.");
 
+    if (own.current && own.current.user !== configUser) {
+      own.current.config.forceClose();
+    }
     const config = EdgeFeatureHubConfig.config(url, apiKey);
+    own.current = { config, user: configUser };
     // an interval must be 0 or at least 5 seconds: a prop that is not is logged, and the default used,
     // rather than failing the render
     const poll = (mode: (ms: number) => unknown) => {
@@ -114,7 +124,15 @@ const FeatureHub: FC<Props> = ({
 
     return { config, client: config.newContext() };
     // headers is read once (an object prop is new on every render): pass a function for values that change
-  }, [url, apiKey, pollInterval, connectionType, useSharedConfiguration]); // removed userKey from dependencies to prevent excessive config recreation
+  }, [url, apiKey, pollInterval, connectionType, useSharedConfiguration, configUser]);
+
+  const build = () => {
+    // a shared config's user is the application's to give, and may not be changed with a server-evaluated key
+    if (user !== undefined || !useSharedConfiguration || config.clientEvaluated?.()) {
+      client.userKey(user);
+    }
+    client.build()?.catch((e) => fhLog.error("FeatureHub React SDK: the context is not used.", e));
+  };
 
   // features are held and resolved while Ready and while Stale (a context change in progress, or a
   // connection that has stopped after delivering features), so children keep rendering through both
@@ -127,8 +145,8 @@ const FeatureHub: FC<Props> = ({
   );
 
   useEffect(() => {
-    client.userKey(userKey).build();
-  }, [client, userKey]);
+    build();
+  }, [client, user]);
 
   useEffect(() => {
     if (!isReady) {
@@ -138,16 +156,11 @@ const FeatureHub: FC<Props> = ({
       return;
     }
 
-    const userInfo = username ?? userKey;
-
-    if (userInfo) {
-      fhLog.log("FeatureHub React SDK: Connection ready! Using context with userKey set.");
-      client.userKey(userInfo).build();
-    } else {
-      fhLog.log("FeatureHub React SDK: Connection ready! Using anonymous user context.");
-      client.build();
-    }
-  }, [isReady, config, client, userKey, username]);
+    fhLog.log(
+      `FeatureHub React SDK: Connection ready! Using ${user ? "context with userKey set" : "anonymous user context"}.`,
+    );
+    build();
+  }, [isReady, config, client, user]);
 
   useEffect(() => {
     return () => {

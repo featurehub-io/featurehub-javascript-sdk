@@ -141,9 +141,10 @@ describe("FeatureHub component — shared configuration (fh.set)", () => {
     mocks.getListener()?.(Readyness.Ready);
 
     await waitFor(() => {
-      expect(mocks.mockBuild).toHaveBeenCalled();
-      expect(mocks.mockUserKey).toHaveBeenCalled();
+      expect(mocks.mockContext.build).toHaveBeenCalledTimes(2);
     });
+    // the user of a shared config is the application's to give
+    expect(mocks.mockUserKey).not.toHaveBeenCalled();
   });
 
   it("calls userKey and build when ready fires and userKey prop is set", async () => {

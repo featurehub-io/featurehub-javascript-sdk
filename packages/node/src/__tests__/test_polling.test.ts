@@ -45,13 +45,14 @@ describe("FEATUREHUB_TEST_POLLING", () => {
     { FEATUREHUB_TEST_POLLING: "false" },
     { FEATUREHUB_TEST_POLLING: "yes" },
   ])("keeps the 5 second minimum with %j", async (env) => {
-    await expect(
-      sdkWith({
-        ...env,
-        FEATUREHUB_CONNECT_TYPE: "active",
-        FEATUREHUB_CONNECT_INTERVAL: "500ms",
-      }),
-    ).rejects.toThrow(/5 seconds|5000ms/);
+    const { EdgeFeatureHubConfig } = await sdkWith({
+      ...env,
+      FEATUREHUB_CONNECT_TYPE: "active",
+      FEATUREHUB_CONNECT_INTERVAL: "500ms",
+    });
+    expect(() => new EdgeFeatureHubConfig("http://localhost", "lingling/kwong/orm")).toThrow(
+      /5 seconds|5000ms/,
+    );
   });
 
   it("polls every 500ms", async () => {

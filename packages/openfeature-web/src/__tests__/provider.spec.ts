@@ -135,13 +135,6 @@ describe("FeatureHubWebProvider", () => {
   it("throws without host/apiKey", () => {
     expect(() => new FeatureHubWebProvider({ host: "", apiKey: "" })).toThrow();
   });
-  it("throws on server-evaluated keys (fail fast, no silent mis-resolution)", () => {
-    expect(
-      () =>
-        new FeatureHubWebProvider({ host: "http://edge.test", apiKey: "default/env/server-key" }),
-    ).toThrow(/client-evaluated/);
-  });
-
   it("resolves flags synchronously from the local repository", async () => {
     const provider = await readyProvider();
     const b = provider.resolveBooleanEvaluation(

@@ -79,6 +79,10 @@ export interface RawUpdateFeatureListener {
 
   // some config may have changed, check for updates
   configChanged(): void;
+
+  // the context of a server-evaluated key is now the one with this x-featurehub header: the features from here on are
+  // evaluated for it. Also called as the listener is registered, if there is a context by then
+  contextChanged?(header: string): Promise<void> | void;
 }
 
 export interface FeatureHubRepository {

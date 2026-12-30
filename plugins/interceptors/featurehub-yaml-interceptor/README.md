@@ -142,6 +142,9 @@ Each feature entry is assigned a stable synthetic ID derived from the first 8 he
 the SHA-256 hash of its key, so IDs are consistent across runs without requiring a FeatureHub
 server.
 
+Create it before connecting to FeatureHub. FeatureHub's features replace the file's, and once they have arrived a new
+`LocalYamlFeatureStore` is ignored, with a warning in the log.
+
 `LocalYamlFeatureStore` does not support live reload; it reads the file exactly once. For
 iterative development with hot-reload, use `LocalYamlValueInterceptor` with
 `{ watchForChanges: true }` instead.

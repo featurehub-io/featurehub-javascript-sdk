@@ -5,10 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // --- mocks ----------------------------------------------------------------
 
 const mockBuild = vi.fn();
-const mockUserKey = vi.fn().mockReturnValue({ build: mockBuild });
+const mockAttributeValue = vi.fn().mockReturnValue({ build: mockBuild });
 const mockFhContext = {
   feature: vi.fn(),
-  userKey: mockUserKey,
+  attributeValue: mockAttributeValue,
   build: mockBuild,
 };
 
@@ -40,7 +40,7 @@ describe("App", () => {
   beforeEach(() => {
     uppercaseTextValue = false;
     textColourValue = undefined;
-    mockUserKey.mockClear();
+    mockAttributeValue.mockClear();
     mockBuild.mockClear();
   });
 
@@ -63,16 +63,14 @@ describe("App", () => {
     });
   });
 
-  describe("Main — change user key", () => {
-    it("calls userKey and build when 'Change user key' is clicked", async () => {
+  describe("Main — change an attribute of the user", () => {
+    it("sends the count, for the same user", async () => {
       const user = userEvent.setup();
       render(<App />);
 
-      await user.click(screen.getByRole("button", { name: /change user key/i }));
+      await user.click(screen.getByRole("button", { name: /send the count/i }));
 
-      expect(mockUserKey).toHaveBeenCalledOnce();
-      // userKey is called with a random string — just verify it received a string argument
-      expect(typeof mockUserKey.mock.calls[0]![0]).toBe("string");
+      expect(mockAttributeValue).toHaveBeenCalledExactlyOnceWith("visits", 0);
       expect(mockBuild).toHaveBeenCalledOnce();
     });
   });

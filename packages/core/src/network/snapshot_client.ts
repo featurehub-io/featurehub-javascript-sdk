@@ -16,6 +16,13 @@ import {
 import { decodeFeatureSnapshot } from "../feature_snapshot";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { SSEResultState } from "../models";
+import {
+  encodeQueryComponent,
+  fetchUrl,
+  ownParameters,
+  sendableQuery,
+  splitUrl,
+} from "./request_url";
 
 export interface FeatureSnapshotClientOptions {
   /** the full URL of the snapshot server's features endpoint; it may already have query parameters */
@@ -34,7 +41,10 @@ export interface FeatureSnapshotClientOptions {
   headers?: ExtraHeaders;
   /** abandon a request that takes longer than this (it is retried later) */
   requestTimeoutMs?: number;
-  /** the fetch to make requests with (one configured with a proxy, say); the global fetch by default */
+  /**
+   * the fetch to make requests with (one configured with a proxy, say); the global fetch by default. It is given the
+   * whole URL, which can have the user's context and a token in it, so take care with what it logs
+   */
   fetch?: typeof fetch;
 }
 
@@ -43,13 +53,13 @@ const DEFAULT_INTERVAL_MS = 30000;
 
 /**
  * The URL for a context (feature-snapshot-protocol.yaml client.request.url_construction): the URL's own
- * query parameters, then each context attribute, a list as a repeated parameter; an attribute replaces a URL
- * parameter of the same name. With no attributes the URL is used as it is. The URL may be relative.
+ * query parameters as they are written, then the context attributes sorted by name, a list as a repeated
+ * parameter; an attribute replaces a URL parameter of the same name. With no attributes the URL is used as it
+ * is, only with the characters a query cannot have encoded. The URL may be relative.
  */
 export function snapshotRequestUrl(url: string, attributes: ContextRecord | undefined): string {
+  const [base, query] = splitUrl(url);
   const entries = Object.entries(attributes ?? {})
-    // a strategy-only name, never sent (featurehub-protocol.yaml encoding.evaluation_context)
-    .filter(([key]) => key.toLowerCase() !== "fhubwhenactive")
     .map(([key, value]) => {
       const values = (Array.isArray(value) ? value : [value])
         .map((v) => contextValueToString(v))
@@ -59,21 +69,21 @@ export function snapshotRequestUrl(url: string, attributes: ContextRecord | unde
     .filter(([, values]) => values.length > 0);
 
   if (entries.length === 0) {
-    return url;
+    return url.includes("?") ? `${base}?${sendableQuery(query)}` : base;
   }
 
-  const hashAt = url.indexOf("#");
-  const withoutHash = hashAt === -1 ? url : url.substring(0, hashAt);
-  const queryAt = withoutHash.indexOf("?");
-  const base = queryAt === -1 ? withoutHash : withoutHash.substring(0, queryAt);
-  const params = new URLSearchParams(queryAt === -1 ? "" : withoutHash.substring(queryAt + 1));
+  const context = entries
+    .map(([key, values]) => [encodeQueryComponent(key), values] as const)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .flatMap(([key, values]) => values.map((v) => `${key}=${encodeQueryComponent(v)}`));
 
-  for (const [key, values] of entries) {
-    params.delete(key);
-    values.forEach((v) => params.append(key, v));
-  }
-
-  return `${base}?${params.toString()}`;
+  return `${base}?${[
+    ...ownParameters(
+      query,
+      entries.map(([key]) => key),
+    ),
+    ...context,
+  ].join("&")}`;
 }
 
 function extraHeaders(headers: ExtraHeaders | undefined): Record<string, string> {
@@ -101,11 +111,19 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   private readonly _fetch: typeof fetch | undefined;
 
   private _requestUrl: string;
+  // counts the changes of context: after one to another and back, the first one's response is still too late
+  private _contextChanges = 0;
   // an ETag belongs to the exact request URL it was fetched for (and so to its context)
   private _etag: { url: string; etag: string } | undefined;
   private _started = false;
+  // the last context given; none until there is one
+  private _contextHeader: string | undefined;
+  // the features of the context in _requestUrl have arrived
+  private _contextHeld = false;
   private _dead = false;
   private _closed = false;
+  // closed, and there is another connection in its place
+  private _replaced = false;
   private _nextAllowed = 0;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _inFlight: Promise<void> | undefined;
@@ -113,7 +131,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   constructor(repository: InternalFeatureRepository, options: FeatureSnapshotClientOptions) {
     this._repository = repository;
     this._baseUrl = options.url;
-    this._requestUrl = options.url;
+    this._requestUrl = snapshotRequestUrl(options.url, undefined);
     this._sendContext = options.sendContext ?? true;
     this._intervalMs = validatePollInterval(options.intervalMs ?? DEFAULT_INTERVAL_MS);
     this._passive = options.passive ?? false;
@@ -135,19 +153,31 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     return false;
   }
 
-  async contextChange(_header: string, attributes?: ContextRecord): Promise<void> {
+  async contextChange(header: string, attributes?: ContextRecord): Promise<void> {
     if (!this._sendContext) {
       return this.poll();
     }
 
     const url = snapshotRequestUrl(this._baseUrl, attributes);
-    if (this._started && url === this._requestUrl) {
-      return;
+    // the repository waits for the features of every new context, the first included, though its URL may be the one
+    // already fetched
+    const newContext = header !== this._contextHeader;
+    this._contextHeader = header;
+    if (url !== this._requestUrl || (newContext && this._contextHeld)) {
+      this._requestUrl = url;
+      this._contextChanges++;
+      this._contextHeld = false;
+      // a 304 would leave the repository waiting for the context's features, even if they were the last fetched
+      this._etag = undefined;
     }
 
-    this._requestUrl = url;
+    // featurehub-protocol.yaml polling_transport.context_changed.same_context: asked again for the same context, wait
+    // for the request being made, and make another if it failed
+    while (this._inFlight && !this._contextHeld) {
+      await this._inFlight;
+    }
     // a new context is fetched at once
-    await this.request(true);
+    if (!this._contextHeld) await this.request(true);
   }
 
   async poll(fromUsage?: boolean): Promise<void> {
@@ -161,6 +191,10 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   close(): void {
     this._closed = true;
     this.cancelTimer();
+  }
+
+  replaced(): void {
+    this._replaced = true;
   }
 
   private cancelTimer() {
@@ -212,9 +246,9 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
   private requestHeaders(url: string): Record<string, string> {
     const etag = this._etag?.url === url ? this._etag.etag : undefined;
-    // the client's If-None-Match replaces an application's header of the same name, in any case
+    // never the application's own, in any case: a 304 to a first request would leave us with no features
     const supplied = Object.entries(extraHeaders(this._headers)).filter(
-      ([name]) => etag === undefined || name.toLowerCase() !== "if-none-match",
+      ([name]) => name.toLowerCase() !== "if-none-match",
     );
 
     return {
@@ -224,8 +258,31 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     };
   }
 
-  private async fetchSnapshot(): Promise<void> {
+  /**
+   * The request for the context there is now. It is made apart from fetchSnapshot(), which throws, as an error reporter
+   * can record the variables of a function that does, and the URL can have the user's context and a token
+   * (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+   */
+  private snapshotRequest() {
     const url = this._requestUrl;
+    return {
+      send: (signal: AbortSignal) =>
+        fetchUrl(this._fetch ?? globalThis.fetch, url, {
+          headers: this.requestHeaders(url),
+          signal,
+        }),
+      keepEtag: (etag: string | undefined) => {
+        this._etag = etag === undefined ? undefined : { url, etag };
+      },
+    };
+  }
+
+  private async fetchSnapshot(): Promise<void> {
+    // nothing here has the URL, as this is where the errors are thrown
+    const request = this.snapshotRequest();
+    const change = this._contextChanges;
+    // whatever it was answered with, a rejection included, was for an earlier context
+    const superseded = () => this._replaced || change !== this._contextChanges;
     const started = Date.now();
     const controller = new AbortController();
     const timeout = this._requestTimeoutMs
@@ -233,11 +290,11 @@ export class FeatureSnapshotEdgeService implements EdgeService {
       : undefined;
 
     try {
-      const doFetch = this._fetch ?? globalThis.fetch;
-      const response = await doFetch(url, {
-        headers: this.requestHeaders(url),
-        signal: controller.signal,
-      });
+      const fetched = await request.send(controller.signal);
+      if ("error" in fetched) throw fetched.error;
+      const response = fetched.response;
+
+      if (superseded()) return;
 
       if (response.status === 304) {
         this._nextAllowed = this.freshUntil(started);
@@ -260,19 +317,18 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
       const snapshot = decodeFeatureSnapshot(await response.text());
 
-      if (url !== this._requestUrl) {
-        // the context changed while we waited: these are the old context's features
-        return;
-      }
+      if (superseded()) return;
 
       // the server's ETag, else the body's sha; with neither there is nothing to validate with
       const etag =
         response.headers.get("etag") ??
         (snapshot.sha === undefined ? undefined : `"${snapshot.sha}"`);
-      this._etag = etag === undefined ? undefined : { url, etag };
+      request.keepEtag(etag);
       this._nextAllowed = this.freshUntil(started);
+      this._contextHeld = true;
       this._repository.notify(SSEResultState.Features, snapshot.features, SOURCE);
     } catch (e) {
+      if (superseded()) return;
       // retried by the next poll (or, passively, the next evaluation)
       fhLog.error("[featurehubsdk] failed to fetch the feature snapshot", e);
     } finally {

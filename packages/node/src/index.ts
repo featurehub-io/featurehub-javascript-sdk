@@ -4,6 +4,7 @@ import {
   connectionFromEnvironment,
   defaultEdgeTypeProviderConfig,
   EdgeFeatureHubConfig as CoreEdgeFeatureHubConfig,
+  type EdgeFeatureHubConfigOptions,
   EdgeType,
   FeatureHubConfig,
   FeatureHubEventSourceClient,
@@ -39,20 +40,42 @@ if (testPollingFromEnvironment(process.env)) {
 const environment = nodeEnvironment(process.env);
 environment.warnings.forEach((w) => fhLog.warn(`[featurehubsdk] ${w}`));
 
+// what is wrong with the connection settings in the environment. A read-only config does not use them, so it is an error
+// for the configs that do rather than for loading the SDK
+let environmentError: InvalidConfigurationError | undefined;
+
+function checkEnvironment() {
+  if (environmentError) throw environmentError;
+}
+
 /**
  * The Node SDK's config: as the core one, but a URL or API key not given in code comes from
  * FEATUREHUB_EDGE_URL and FEATUREHUB_CLIENT_API_KEY (or else FEATUREHUB_SERVER_API_KEY).
  */
 export class EdgeFeatureHubConfig extends CoreEdgeFeatureHubConfig {
   public static override config(url?: string, apiKey?: string): CoreEdgeFeatureHubConfig {
+    checkEnvironment();
     return CoreEdgeFeatureHubConfig.config(
       url || environment.edgeUrl,
       apiKey || environment.apiKey,
     );
   }
 
-  constructor(host?: string, apiKey?: string) {
-    super(host || environment.edgeUrl, apiKey || environment.apiKey);
+  /**
+   * As the core config's, with the API key from FEATUREHUB_CLIENT_API_KEY if it is not given in code.
+   * FEATUREHUB_EDGE_URL and FEATUREHUB_CONNECT_* are not used.
+   */
+  public static override readOnly(apiKey?: string): EdgeFeatureHubConfig {
+    return new EdgeFeatureHubConfig(undefined, apiKey, { readOnly: true });
+  }
+
+  constructor(host?: string, apiKey?: string, options?: EdgeFeatureHubConfigOptions) {
+    if (!options?.readOnly) checkEnvironment();
+    super(
+      host || environment.edgeUrl,
+      apiKey || (options?.readOnly ? environment.clientApiKey : environment.apiKey),
+      options,
+    );
   }
 }
 
@@ -90,7 +113,17 @@ export class FeatureHub {
 // (featurehub-protocol.yaml providers.environment_variables), or, when neither is set, the legacy variables
 // (FEATUREHUB_POLLING_INTERVAL in milliseconds if it is a bare number, or a duration such as 30s, and
 // FEATUREHUB_POLLING_PASSIVE)
-const fromEnvironment = connectionFromEnvironment(process.env);
+function readConnection() {
+  try {
+    return connectionFromEnvironment(process.env);
+  } catch (e) {
+    if (!(e instanceof InvalidConfigurationError)) throw e;
+    environmentError = e;
+    return undefined;
+  }
+}
+
+const fromEnvironment = readConnection();
 
 if (fromEnvironment) {
   fromEnvironment.warnings.forEach((w) => fhLog.warn(`[featurehubsdk] ${w}`));
@@ -112,12 +145,12 @@ if (fromEnvironment) {
     : EdgeType.STREAMING;
   const legacyInterval = legacyPollingIntervalMs(process.env["FEATUREHUB_POLLING_INTERVAL"]);
   if (legacyInterval !== undefined && Number.isNaN(legacyInterval)) {
-    throw new InvalidConfigurationError(
+    environmentError ??= new InvalidConfigurationError(
       `FEATUREHUB_POLLING_INTERVAL is "${process.env["FEATUREHUB_POLLING_INTERVAL"]}": it must be a number of ` +
         "milliseconds, or a number and a unit (ms, s, m or h) such as 30s",
     );
   }
-  defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds = legacyInterval ?? 0;
+  defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds = legacyInterval || 0;
 }
 
 // the SDK makes every streaming reconnection itself in Node, so it can back off and send Last-Event-ID

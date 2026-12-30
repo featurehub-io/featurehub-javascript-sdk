@@ -7,16 +7,18 @@ import type {
   ResolutionDetails,
 } from "@openfeature/server-sdk";
 import { OpenFeatureEventEmitter } from "@openfeature/server-sdk";
-import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-node-sdk";
+import type { FeatureHubConfig } from "featurehub-javascript-node-sdk";
 import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-node-sdk";
 import {
   type BaseProviderOptions,
   captureFeature,
-  ContextConflictError,
   contextSignature,
+  contextUser,
   type FeatureEvaluation,
   FeatureHubProviderCore,
   type FeatureKind,
+  InvalidContextError,
+  invalidContextResolution,
   type ProviderEventSink,
   toContextRecord,
   type Transport,
@@ -36,24 +38,31 @@ export interface FeatureHubProviderOptions extends BaseProviderOptions<FeatureHu
    *   evaluation is performed locally against the supplied context. This is
    *   the recommended mode for Node servers handling many different users.
    * - **server-evaluated keys** (`default/...`): Edge evaluates the features
-   *   for one context, which the provider holds for every OpenFeature client
-   *   in the process. When the context changes, the features are fetched again
-   *   for the new one. A resolution for a different context while another
-   *   context's is in progress fails with INVALID_CONTEXT, rather than give
-   *   either the other's values: use the same context everywhere, or a
-   *   client-evaluated key for many users at once.
+   *   for one context at a time, so the provider has one active context. A
+   *   resolution for another changes it, and waits for the features to be
+   *   fetched, as do those that follow, one after the other. They are for a
+   *   single user (a batch process, say): use a client-evaluated key for many.
+   *   The first resolution says who the user is, and one for another user is
+   *   `INVALID_CONTEXT`.
    *
    * Defaults to `FEATUREHUB_CLIENT_API_KEY`, else `FEATUREHUB_SERVER_API_KEY`. With no host and no key
    * (in code or the environment), a `configFactory` can supply a config whose features come from stores.
    */
   apiKey?: string;
-  /** How long `initialize` (and context changes) wait for readiness. Default 10s. */
+  /** How long `initialize`, and a resolution whose context's features are not held, wait for them. Default 10s. */
   waitForReadyMs?: number;
   /**
    * Build the FeatureHub config yourself, to attach value interceptors, feature stores and usage plugins.
    * It is given the options with `host` and `apiKey` as resolved (from the environment if not in code).
    */
   configFactory?: (options: FeatureHubProviderOptions) => FeatureHubConfig;
+  /**
+   * Get the features from a shared store alone, such as Redis, which is only read: there is no connection to
+   * FeatureHub, and `host`, the transport options and their environment variables are not used. It needs a
+   * client-evaluated `apiKey` (else `FEATUREHUB_CLIENT_API_KEY`) and a `configFactory` that creates an
+   * `EdgeFeatureHubConfig.readOnly(apiKey)` and its store. Something else has to keep the store up to date.
+   */
+  readOnly?: boolean;
 }
 
 // featurehub-protocol.yaml providers.environment_variables.set: present and not empty once trimmed
@@ -80,19 +89,8 @@ export class FeatureHubProvider
 
   public readonly events = new OpenFeatureEventEmitter();
 
-  /**
-   * Server-evaluated keys only: the single shared evaluation context, held for
-   * the provider's lifetime. Holding exactly one keeps the SDK's internal
-   * reference count at 1 and lets the SDK reuse its evaluated bundle.
-   */
-  private sharedContext?: ClientContext;
-  /** the context the shared context's features were fetched for */
-  private builtSignature: string | undefined;
-  /** the context being resolved, while `inFlight` resolutions are in progress */
-  private activeSignature: string | undefined;
-  private inFlight = 0;
-  /** the fetch for `activeSignature`, which every resolution for it waits on */
-  private building: Promise<void> | undefined;
+  /** the last of the resolutions waiting to use the one active context (server-evaluated keys) */
+  private turns: Promise<unknown> = Promise.resolve();
 
   /**
    * Settings not given in code come from the environment, setting by setting (featurehub-protocol.yaml
@@ -106,7 +104,8 @@ export class FeatureHubProvider
       apiKey:
         options.apiKey ??
         environment("FEATUREHUB_CLIENT_API_KEY") ??
-        environment("FEATUREHUB_SERVER_API_KEY"),
+        (options.readOnly ? undefined : environment("FEATUREHUB_SERVER_API_KEY")),
+      readOnly: options.readOnly,
     });
   }
 
@@ -127,31 +126,53 @@ export class FeatureHubProvider
 
   async initialize(context?: EvaluationContext): Promise<void> {
     const deadline = Date.now() + this.waitForReadyMs;
-    // a context FeatureHub cannot represent fails before anything connects
-    const record = this.clientEval ? undefined : toContextRecord(context);
+    if (this.clientEval) {
+      if (this.running) return; // for a second domain, say
+      // evaluated locally, with a context created for each resolution: there is nothing to fetch first
+      // initialised again without being closed, its first try having failed, say: that config is not used again
+      if (this.config) await this.onClose();
+      await this.awaitReady(this.startConfig());
+      return;
+    }
+
+    contextSignature(context); // a context FeatureHub cannot represent fails before anything connects
+    const noUserKey = contextUser(context) === undefined;
+    if (this.running) {
+      // for a second domain, say: nothing is fetched until a resolution needs it
+      // (featurehub-protocol.yaml one_user_enforced.already_running)
+      if (!noUserKey) this.usableSignature(context);
+      return;
+    }
+
+    // often there is only a global context by now, so the first resolution says who the user is. One that had a user
+    // before it was closed still has
+    const hadUser = this.user !== undefined;
+    if (hadUser) this.usableSignature(context);
+    if (this.config) await this.onClose(); // as above
+
+    const known = this.knownContext();
+    // a global context does not replace the one the application has built for its user. An anonymous user has no key
+    // either, so attributes given for one are theirs
+    const nothingNew =
+      noUserKey &&
+      (contextUser(known) !== undefined || contextSignature(context) === contextSignature({}));
+    const initial = known && !hadUser && nothingNew ? known : context;
+    const signature = this.usableSignature(initial);
+    const nobodyYet = !known && !hadUser && noUserKey;
+    if (nobodyYet) this.noUserYet();
+    // active from the start, as features held already are the known context's, and a store's are taken to be the first's
+    this.activeSignature = known ? contextSignature(known) : signature;
     const cfg = this.startConfig();
-
-    if (record !== undefined) {
-      // server-evaluated keys: one shared context for the provider's lifetime;
-      // fetch the initial evaluated bundle so readiness reflects a real fetch
-      this.sharedContext = cfg.context(record);
-      await this.within(deadline, this.sharedContext.build());
-    }
-    // client-evaluated keys evaluate locally per resolution; there is nothing
-    // to pre-fetch and the context is created per call
-
+    const changed = this.changeContext(cfg, initial);
+    if (nobodyYet) this.noUserYet(); // the shared context, which did not exist before, has been built with none
+    await this.changeContextBy(deadline, cfg, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
-    if (record !== undefined) {
-      this.builtSignature = contextSignature(context);
-    }
   }
 
   override async onClose(): Promise<void> {
+    // resolutions waiting on the closed config must not hold up those after another initialize
+    this.turns = Promise.resolve();
     await super.onClose();
-    this.sharedContext = undefined;
-    this.builtSignature = undefined;
-    this.activeSignature = undefined;
-    this.building = undefined;
   }
 
   async resolveBooleanEvaluation(
@@ -205,6 +226,16 @@ export class FeatureHubProvider
     defaultValue: unknown,
     logger: Logger,
   ): Promise<ResolutionDetails<unknown>> {
+    if (!this.clientEval && (this.config || this.closedWithUser)) {
+      try {
+        this.usableSignature(context); // it says who the user is, even if there are no features for it yet
+      } catch (e) {
+        // while it is closed nothing is evaluated, which otherwise says so
+        if (!this.config && e instanceof InvalidContextError) {
+          return Promise.resolve(invalidContextResolution(defaultValue, e));
+        }
+      }
+    }
     return this.resolveAsync(flagKey, kind, defaultValue, logger, () =>
       this.evaluate(flagKey, context),
     );
@@ -215,77 +246,83 @@ export class FeatureHubProvider
    *
    * - client-evaluated keys: a fresh local context is created per resolution
    *   (no shared state) and the flag is evaluated in-memory.
-   * - server-evaluated keys: the one shared context is fetched again from Edge
-   *   when the OpenFeature context changes, and the flag read once its features
-   *   have arrived. While any resolution is in progress only its context may be
-   *   resolved: another is refused, as it would be given the first's values.
+   * - server-evaluated keys: read from the features held, if they are this
+   *   context's; otherwise the resolution waits its turn to change the context.
    */
   private async evaluate(flagKey: string, context: EvaluationContext): Promise<FeatureEvaluation> {
+    const cfg = this.config!;
     if (this.clientEval) {
-      const ctx = this.config!.context(toContextRecord(context));
-      return captureFeature(ctx.feature(flagKey));
+      return captureFeature(cfg.context(toContextRecord(context)).feature(flagKey));
     }
 
-    const signature = contextSignature(context);
-    if (this.inFlight > 0 && signature !== this.activeSignature) {
-      throw new ContextConflictError();
+    const signature = this.usableSignature(context);
+    if (this.holds(signature)) {
+      return this.capture(flagKey);
     }
 
-    this.inFlight++;
-    this.activeSignature = signature;
-    try {
-      if (signature !== this.builtSignature) {
-        this.building ??= this.fetchContext(context, signature).finally(() => {
-          this.building = undefined;
-        });
-        await this.building;
+    // featurehub-protocol.yaml single_context.asynchronous_resolution: resolutions are serialised, and each
+    // waits at most waitForReadyMs, its turn included
+    const deadline = Date.now() + this.waitForReadyMs;
+    let finished = false;
+    const turn = this.turns.then(async () => {
+      // it has given up waiting: do not change the context for nobody
+      if (finished || this.config !== cfg) {
+        throw this.contextNotReady();
       }
-      // read through the shared context itself (config.feature would create
-      // another reference-counted context per resolution)
-      return captureFeature(this.sharedContext!.feature(flagKey));
+      if (!this.holds(signature)) {
+        await this.holdContext(cfg, context, signature, deadline);
+      }
+      return this.capture(flagKey);
+    });
+    this.turns = turn.catch(() => {});
+
+    try {
+      let evaluation: FeatureEvaluation | undefined;
+      await this.within(
+        deadline,
+        turn.then((e) => (evaluation = e)),
+      );
+      if (evaluation === undefined) {
+        throw this.contextNotReady();
+      }
+      return evaluation;
     } finally {
-      this.inFlight--;
+      finished = true;
     }
+  }
+
+  /** the features held are this context's, and no change to another is in progress */
+  private holds(signature: string): boolean {
+    // once the source has stopped for good, a change that was in progress has ended
+    return this.heldSignature === signature && (this.stopped || this.activeSignature === signature);
+  }
+
+  private capture(flagKey: string): FeatureEvaluation {
+    // read through the shared context itself (config.feature would create
+    // another reference-counted context per resolution)
+    return captureFeature(this.sharedContext!.feature(flagKey));
   }
 
   /**
-   * Fetches the features for a new context into the shared context. Until they arrive the repository holds
-   * the previous context's, so a fetch that fails, or does not finish in time, fails the resolution, and the
-   * next resolution for the context tries again.
+   * Changes the active context, if it is another, and waits for its features. If they were asked for by an
+   * earlier resolution that gave up waiting, they are waited for again without asking again.
    */
-  private async fetchContext(context: EvaluationContext, signature: string): Promise<void> {
-    const deadline = Date.now() + this.waitForReadyMs;
-    const cfg = this.config!;
-    const ctx = this.sharedContext ?? cfg.context({});
-    this.sharedContext = ctx;
-    // the SDK's attributes setter MERGES into the existing attribute map
-    // and clear() does not reset the user key — reset both, then apply
-    ctx.userKey(undefined);
-    ctx.clear();
-    ctx.attributes = toContextRecord(context);
-    await this.within(deadline, ctx.build());
-
-    const readiness = await cfg.waitForReady(Math.max(0, deadline - Date.now()));
-    if (readiness !== Readyness.Ready) {
-      throw new Error(
-        `FeatureHub could not fetch the features for the new context within ${this.waitForReadyMs}ms (readiness: ${readiness}).`,
-      );
+  private async holdContext(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext,
+    signature: string,
+    deadline: number,
+  ): Promise<void> {
+    if (this.stopped) {
+      throw this.contextNotReady(); // nothing can be fetched
     }
-    this.builtSignature = signature;
-  }
-
-  /** waits for the work, or until the deadline, whichever is first; the readiness check that follows decides */
-  private async within(deadline: number, work: Promise<unknown>): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        work,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
+    if (this.activeSignature !== signature) {
+      await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
     }
+    // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
+    if (this.requestFailed && cfg.readiness !== Readyness.Ready) {
+      throw this.contextNotReady();
+    }
+    await this.awaitActiveContext(cfg, deadline);
   }
 }

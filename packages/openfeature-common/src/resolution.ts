@@ -87,6 +87,21 @@ export function notReadyResolution(defaultValue: unknown): ResolutionDetails<unk
   };
 }
 
+/** the features for the evaluation context are not held (see ContextNotReadyError) */
+export function contextNotReadyResolution(
+  defaultValue: unknown,
+  error: Error,
+): ResolutionDetails<unknown> {
+  return { ...notReadyResolution(defaultValue), errorMessage: error.message };
+}
+
+/** a value from the previous context's features, while a context change is in progress; errors stay errors */
+export function asStale(resolution: ResolutionDetails<unknown>): ResolutionDetails<unknown> {
+  return resolution.reason === StandardResolutionReasons.ERROR
+    ? resolution
+    : { ...resolution, reason: StandardResolutionReasons.STALE };
+}
+
 export function flagNotFoundResolution(
   flagKey: string,
   defaultValue: unknown,

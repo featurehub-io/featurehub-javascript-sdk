@@ -38,7 +38,7 @@ export FEATUREHUB_CLIENT_API_KEY=<a client-evaluated API key, containing *>
 pnpm run start
 ```
 
-The provider streams by default. Set `FEATUREHUB_CONNECT_TYPE=active` and `FEATUREHUB_CONNECT_INTERVAL=30s` to poll instead (the SDK's older `FEATUREHUB_POLLING_INTERVAL` also works). A server-evaluated key goes in `FEATUREHUB_SERVER_API_KEY`.
+The provider streams by default. Set `FEATUREHUB_CONNECT_TYPE=active` and `FEATUREHUB_CONNECT_INTERVAL=30s` to poll instead (the SDK's older `FEATUREHUB_POLLING_INTERVAL` also works). The key must be client-evaluated: this server has many users, and a server-evaluated key is only ever for one, so the server refuses to start with one.
 
 ### With Redis
 

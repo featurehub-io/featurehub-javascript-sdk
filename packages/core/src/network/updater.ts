@@ -2,13 +2,24 @@ import { fhLog } from "../feature_hub_config";
 import type { FeatureStateUpdate } from "../models";
 import type { FetchRequestOptions } from "./common";
 import type { RestOptions } from "./polling_sdk";
+import { connectionFailure } from "./request_url";
 import type { FeatureUpdatePostManager } from "./test_sdk";
 
 export class FeaturePostUpdater implements FeatureUpdatePostManager {
   async post(url: string, update: FeatureStateUpdate, opt?: RestOptions): Promise<boolean> {
     const options = opt || {};
-    const loc = new URL(url);
+    let loc: URL;
+    try {
+      loc = new URL(url);
+    } catch (e) {
+      return Promise.reject(connectionFailure(url, e));
+    }
     const headers: Record<string, string> = {
+      ...Object.fromEntries(
+        Object.entries(options.extraHeaders?.() ?? {}).filter(
+          ([name]) => name.toLowerCase() !== "content-type",
+        ),
+      ),
       "content-type": "application/json",
     };
 
@@ -32,7 +43,8 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), req.timeout || 3000);
 
-    fhLog.trace("FeatureUpdater", req, update);
+    // not where to, nor the headers: they have the API key and the application's own secrets
+    fhLog.trace("FeatureUpdater", req.method, update);
 
     try {
       const _url = `${req.protocol}//${req.host}${req.path}${req.search}`;
@@ -47,14 +59,15 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
       clearTimeout(timeoutId);
 
       if (response.status < 200 || response.status >= 300) {
-        fhLog.trace(`update result -> error ${response.status}: ${response.statusText}`);
+        fhLog.trace(`update result -> error ${response.status}`);
         return false;
       }
 
       fhLog.trace(`update result -> ${response.status}`);
       return response.ok;
     } catch (e) {
-      fhLog.trace(`update result -> error ${e}`);
+      // the error can have the URL in it, whose path has the API key
+      fhLog.trace(`update result -> error ${(e as Error | undefined)?.name}`);
       return false;
     }
   }

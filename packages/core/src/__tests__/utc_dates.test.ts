@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { ClientContext, ContextAttribute } from "../client_context";
 import {
@@ -41,7 +41,6 @@ const matches = (
 
 describe.each(zones)("date-times are UTC always, in %s", (zone) => {
   const originalZone = process.env["TZ"];
-  const originalClock = ApplyFeature.clock;
 
   beforeAll(() => {
     process.env["TZ"] = zone;
@@ -53,10 +52,6 @@ describe.each(zones)("date-times are UTC always, in %s", (zone) => {
     } else {
       process.env["TZ"] = originalZone;
     }
-  });
-
-  afterEach(() => {
-    ApplyFeature.clock = originalClock;
   });
 
   it("runs in a zone that is not UTC", () => {
@@ -91,14 +86,20 @@ describe.each(zones)("date-times are UTC always, in %s", (zone) => {
     },
   );
 
-  it("reads an fhubWhenActive time without an offset as UTC", () => {
-    ApplyFeature.clock = () => Math.floor(Date.parse("2026-12-01T09:00:00Z") / 1000);
-
+  // rollout-strategies.yaml 1.3.0: fhubWhenActive is withdrawn, and an attribute of that name is matched
+  // against the context like any other
+  it("matches an attribute named fhubWhenActive against the context, not the clock", () => {
     expect(
-      matches(T.Datetime, C.Equals, ["2026-12-01T09:00:00"], undefined, "fhubWhenActive"),
+      matches(
+        T.Datetime,
+        C.Equals,
+        ["2026-12-01T09:00:00Z"],
+        "2026-12-01T09:00:00",
+        "fhubWhenActive",
+      ),
     ).toBe(true);
-    expect(matches(T.Datetime, C.GreaterEquals, ["2026-12-01"], undefined, "fhubWhenActive")).toBe(
-      false,
-    );
+    expect(
+      matches(T.Datetime, C.LessEquals, ["2000-01-01T00:00:00Z"], undefined, "fhubWhenActive"),
+    ).toBe(false);
   });
 });

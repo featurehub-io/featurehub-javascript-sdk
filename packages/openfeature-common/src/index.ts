@@ -7,8 +7,10 @@
  */
 export type { ContextAttribute, MappedContext } from "./context-mapper";
 export {
-  ContextConflictError,
+  AnotherUserError,
+  ContextNotReadyError,
   contextSignature,
+  contextUser,
   InvalidContextError,
   isClientEvaluatedKey,
   mapEvaluationContext,
@@ -23,8 +25,10 @@ export type {
 export { applyTransport, FeatureHubProviderCore } from "./lifecycle";
 export type { FeatureEvaluation, FeatureKind } from "./resolution";
 export {
+  asStale,
   buildFlagMetadata,
   captureFeature,
+  contextNotReadyResolution,
   expectedFeatureType,
   flagNotFoundResolution,
   generalErrorResolution,
