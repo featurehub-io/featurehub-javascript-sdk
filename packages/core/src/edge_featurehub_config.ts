@@ -100,6 +100,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   // the edge service provider was given to us
   private _ownEdgeService = false;
   private _edgeServices: Array<EdgeService> = [];
+  // closed, and to be told once there is another in their place
+  private _closedEdgeServices: Array<EdgeService> = [];
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -254,7 +256,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       );
     }
 
-    return this.newContext().feature(name);
+    return this.sharedContext(this.repository(), this.edgeServiceProvider()).feature(name);
   }
 
   public apiKey(apiKey: string): FeatureHubConfig {
@@ -282,6 +284,11 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   get sendsContext(): boolean {
     // with no connection the features come from stores, unless there is a transport of the application's own
     return !this._clientEval && (!this._noopMode || this._ownEdgeService);
+  }
+
+  get pollsOnce(): boolean {
+    const interval = this._timeout ?? defaultEdgeTypeProviderConfig.defaultTimeoutInMilliseconds;
+    return this._edgeType !== EdgeType.STREAMING && interval === 0;
   }
 
   get isReadOnly(): boolean {
@@ -322,14 +329,29 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       return new ClientEvalFeatureContext(
         repository,
         this.getOrCreateEdgeService(edgeService, repository),
+        () => this._edgeServices[0],
       );
     }
 
+    const context = this.sharedContext(repository, edgeService);
+    // featurehub-protocol.yaml transport.replaced_connection.carry_on: building it makes a connection in place of the
+    // one that was closed, for every context the application has
+    if (this._edgeServices.length === 0 && this._closedEdgeServices.length > 0) {
+      context.connectionClosed();
+    }
+    return context;
+  }
+
+  /** the one context there is with a server-evaluated key */
+  private sharedContext(
+    repository: InternalFeatureRepository,
+    edgeService: EdgeServiceProvider,
+  ): ServerEvalFeatureContext {
     // if they are using a server evaluated key, then we don't change the context, we tell the context about the
     // updated context and it refreshes the existing connection.
     if (!this._clientContext) {
       this._clientContext = new ServerEvalFeatureContext(repository, () =>
-        this.getOrCreateEdgeService(edgeService!, repository),
+        this.getOrCreateEdgeService(edgeService, repository),
       );
     }
 
@@ -396,6 +418,10 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
     this._initialized = true;
 
+    if (this._closedEdgeServices.length > 0)
+      (repository ?? this.repository()).connectionReplaced?.();
+    this._closedEdgeServices.forEach((closed) => closed.replaced?.());
+    this._closedEdgeServices = [];
     this._edgeServices.push(es);
     return es;
   }
@@ -438,6 +464,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     edges.forEach((es) => {
       es.close();
     });
+    this._closedEdgeServices.push(...edges);
   }
 
   forceClose(): void {
@@ -468,6 +495,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     return this._initialized;
   }
 
+  private _firstRequestFailed = false;
+
   init(): FeatureHubConfig {
     if (this._isClosed) return this;
     if (!this._initialized) {
@@ -477,19 +506,33 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       // ensure the edge service provider exists
       this.getOrCreateEdgeService(this.edgeServiceProvider())
         .poll()
-        .catch((e) => fhLog.error(`Failed to connect to FeatureHub Edge ${e}`));
+        .catch((e) => {
+          this._firstRequestFailed = true;
+          fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
+        });
     }
 
     return this;
   }
 
-  async waitForReady(timeoutMs = 10000): Promise<Readyness> {
+  get builtContext(): ContextRecord | undefined {
+    return this._clientContext?.built;
+  }
+
+  prepareConnection(): void {
+    if (this._isClosed || this._initialized) return;
+    this.repository();
+    this.getOrCreateEdgeService(this.edgeServiceProvider());
+  }
+
+  async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
     this.init();
 
     const deadline = Date.now() + timeoutMs;
 
     while (this.readiness !== Readyness.Ready) {
-      if (Date.now() >= deadline) break;
+      if (this._isClosed || Date.now() >= deadline) break;
+      if (endIfOnlyRequestFails && this._firstRequestFailed && this.pollsOnce) break;
       // nothing will make it ready: it failed before any features, or it holds the last features it will get
       if (this.readiness === Readyness.Failed) break;
       if (

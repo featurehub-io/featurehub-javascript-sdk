@@ -42,6 +42,22 @@ import {
   type UsageProvider,
 } from "./usage/usage";
 
+const LOCAL_YAML_STORE = "local-yaml-store";
+
+// what a feature's key can be: a URL, say, has other characters
+const LOGGABLE_KEY = /^[\w.-]+$/;
+
+/** the features' keys and versions, and nothing else: what is not a feature could be a URL, with an API key */
+function loggable(data: unknown): string {
+  return (Array.isArray(data) ? data : [data])
+    .filter(
+      (f) =>
+        typeof f?.key === "string" && LOGGABLE_KEY.test(f.key) && typeof f.version === "number",
+    )
+    .map((f) => `${f.key} v${f.version}`)
+    .join(", ");
+}
+
 export class ClientFeatureRepository implements InternalFeatureRepository {
   private hasReceivedInitialState = false;
   // a server-evaluated key's context is changing: the next full set is the new context's, applied at once
@@ -70,6 +86,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _connectionHasAnswered = false;
   // as above, for the context there is now: a store's copy of a feature may since be out of date
   private _sourceHasSentFullSet = false;
+  // FeatureHub has sent a full set, whatever the context
+  private _featureHubHasSentFullSet = false;
+  /** the store that is the only source has: see onlySource */
+  private _onlySourceHasSentFullSet = false;
   // with updates held back by catch-and-release, the features there would be without it
   private _heldBack: Map<string, FeatureState> | undefined;
   private _contextHeader: string | undefined;
@@ -156,7 +176,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   public notify(state: SSEResultState, data: unknown, source: string) {
-    fhLog.trace(`received ${state} from ${source} ${JSON.stringify(data ?? "<none>")}`);
+    fhLog.trace(`received ${state} from ${source} ${loggable(data)}`);
 
     if (state !== null && state !== undefined) {
       switch (state) {
@@ -207,6 +227,17 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               break;
             }
 
+            if (
+              source === LOCAL_YAML_STORE &&
+              (this._featureHubHasSentFullSet || this._onlySourceHasSentFullSet)
+            ) {
+              // it would remove every feature that is not in the file (feature-store.yaml yaml.store.after_featurehub)
+              fhLog.warn(
+                `ignoring the features of a YAML file, as ${this._featureHubHasSentFullSet ? "FeatureHub's" : "the shared store's"} have arrived`,
+              );
+              break;
+            }
+
             const features = (data as FeatureState[]).filter(isValidFeature);
             // queued first, as for a single feature
             this._rawUpdateListeners
@@ -214,6 +245,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               .forEach(
                 (rul) => void Promise.resolve().then(() => rul.processUpdates(features, source)),
               );
+            if (source === this.onlySource) this._onlySourceHasSentFullSet = true;
             const fromStore = isStoreSource(source);
             const origin = this._origin(source, true);
             // FeatureHub's first features replace a store's, rather than being held back
@@ -221,6 +253,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             if (!fromStore) {
               this._connectionHasAnswered = true;
               this._sourceHasSentFullSet = true;
+              this._featureHubHasSentFullSet = true;
             }
             if (this.hasReceivedInitialState && catches && !this._contextChanging) {
               this._holdBack(features, origin);
@@ -406,6 +439,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     await Promise.all(
       [...this._rawUpdateListeners.values()].map((listener) => this.tellContext(listener, header)),
     );
+  }
+
+  connectionReplaced(): void {
+    this._heldBack = undefined;
   }
 
   receiverForContext(header: string): ContextReceiver {

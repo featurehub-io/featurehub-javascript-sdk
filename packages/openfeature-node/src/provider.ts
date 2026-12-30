@@ -8,14 +8,17 @@ import type {
 } from "@openfeature/server-sdk";
 import { OpenFeatureEventEmitter } from "@openfeature/server-sdk";
 import type { FeatureHubConfig } from "featurehub-javascript-node-sdk";
-import { EdgeFeatureHubConfig } from "featurehub-javascript-node-sdk";
+import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-node-sdk";
 import {
   type BaseProviderOptions,
   captureFeature,
+  contextSignature,
   contextUser,
   type FeatureEvaluation,
   FeatureHubProviderCore,
   type FeatureKind,
+  InvalidContextError,
+  invalidContextResolution,
   type ProviderEventSink,
   toContextRecord,
   type Transport,
@@ -124,19 +127,45 @@ export class FeatureHubProvider
   async initialize(context?: EvaluationContext): Promise<void> {
     const deadline = Date.now() + this.waitForReadyMs;
     if (this.clientEval) {
+      if (this.running) return; // for a second domain, say
       // evaluated locally, with a context created for each resolution: there is nothing to fetch first
+      // initialised again without being closed, its first try having failed, say: that config is not used again
+      if (this.config) await this.onClose();
       await this.awaitReady(this.startConfig());
       return;
     }
 
-    // a context FeatureHub cannot represent fails before anything connects. It is active from the start, as
-    // features a store has are taken to be the first context's
-    this.activeSignature = this.usableSignature(context);
+    contextSignature(context); // a context FeatureHub cannot represent fails before anything connects
+    const noUserKey = contextUser(context) === undefined;
+    if (this.running) {
+      // for a second domain, say: nothing is fetched until a resolution needs it
+      // (featurehub-protocol.yaml one_user_enforced.already_running)
+      if (!noUserKey) this.usableSignature(context);
+      return;
+    }
+
+    // often there is only a global context by now, so the first resolution says who the user is. One that had a user
+    // before it was closed still has
+    const hadUser = this.user !== undefined;
+    if (hadUser) this.usableSignature(context);
+    if (this.config) await this.onClose(); // as above
+
+    const known = this.knownContext();
+    // a global context does not replace the one the application has built for its user. An anonymous user has no key
+    // either, so attributes given for one are theirs
+    const nothingNew =
+      noUserKey &&
+      (contextUser(known) !== undefined || contextSignature(context) === contextSignature({}));
+    const initial = known && !hadUser && nothingNew ? known : context;
+    const signature = this.usableSignature(initial);
+    const nobodyYet = !known && !hadUser && noUserKey;
+    if (nobodyYet) this.noUserYet();
+    // active from the start, as features held already are the known context's, and a store's are taken to be the first's
+    this.activeSignature = known ? contextSignature(known) : signature;
     const cfg = this.startConfig();
-    const changed = this.changeContext(cfg, context);
-    // often there is only a global context by now, so the first resolution says who the user is
-    if (contextUser(context) === undefined) this.noUserYet();
-    await this.within(deadline, changed);
+    const changed = this.changeContext(cfg, initial);
+    if (nobodyYet) this.noUserYet(); // the shared context, which did not exist before, has been built with none
+    await this.changeContextBy(deadline, cfg, changed);
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
   }
 
@@ -197,11 +226,14 @@ export class FeatureHubProvider
     defaultValue: unknown,
     logger: Logger,
   ): Promise<ResolutionDetails<unknown>> {
-    if (this.config && !this.clientEval) {
+    if (!this.clientEval && (this.config || this.closedWithUser)) {
       try {
         this.usableSignature(context); // it says who the user is, even if there are no features for it yet
-      } catch {
-        // evaluating it says so
+      } catch (e) {
+        // while it is closed nothing is evaluated, which otherwise says so
+        if (!this.config && e instanceof InvalidContextError) {
+          return Promise.resolve(invalidContextResolution(defaultValue, e));
+        }
       }
     }
     return this.resolveAsync(flagKey, kind, defaultValue, logger, () =>
@@ -285,7 +317,11 @@ export class FeatureHubProvider
       throw this.contextNotReady(); // nothing can be fetched
     }
     if (this.activeSignature !== signature) {
-      await this.within(deadline, this.changeContext(cfg, context));
+      await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
+    }
+    // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
+    if (this.requestFailed && cfg.readiness !== Readyness.Ready) {
+      throw this.contextNotReady();
     }
     await this.awaitActiveContext(cfg, deadline);
   }

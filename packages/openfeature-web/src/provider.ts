@@ -8,7 +8,7 @@ import type {
 } from "@openfeature/web-sdk";
 import { ErrorCode, OpenFeatureEventEmitter, ProviderFatalError } from "@openfeature/web-sdk";
 import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-client-sdk";
-import { EdgeFeatureHubConfig } from "featurehub-javascript-client-sdk";
+import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-client-sdk";
 import {
   asStale,
   type BaseProviderOptions,
@@ -112,14 +112,21 @@ export class FeatureHubWebProvider
 
   async initialize(context?: EvaluationContext): Promise<void> {
     if (this.clientEval) {
+      // initialised again without being closed, its first try having failed, say: that config is not used again
+      if (this.config) await this.onClose();
       const cfg = this.startConfig();
       this.useContext(context);
       await this.awaitReady(cfg);
       return;
     }
 
+    let known: EvaluationContext | undefined;
     let signature: string;
     try {
+      contextSignature(context); // one FeatureHub cannot represent
+      if (this.user) this.usableSignature(context);
+      if (this.config) await this.onClose(); // as above
+      known = this.knownContext();
       signature = this.usableSignature(context);
     } catch (e) {
       // before anything connects
@@ -129,10 +136,10 @@ export class FeatureHubWebProvider
     this.startsWithNextContext = false;
 
     const deadline = Date.now() + this.waitForReadyMs;
-    // active from the start, as features a store has are taken to be the first context's
-    this.activeSignature = signature;
+    // active from the start, as features held already are the known context's, and a store's are taken to be the first's
+    this.activeSignature = known ? contextSignature(known) : signature;
     const cfg = this.startConfig();
-    await this.within(deadline, this.changeContext(cfg, context));
+    await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
     await this.awaitReady(cfg, Math.max(0, deadline - Date.now()));
     // the application has given one it cannot use meanwhile, and OpenFeature would report the provider ready
     if (this.contextInvalid) throw this.refusal;
@@ -155,7 +162,8 @@ export class FeatureHubWebProvider
   ): Promise<void> | void {
     const cfg = this.config;
     if (!cfg && !this.startsWithNextContext) {
-      return;
+      // closed: there is nothing to change, but it is still for its one user
+      return this.closedWithUser ? this.checkUserWhileClosed(newContext) : undefined;
     }
     if (this.clientEval) {
       this.useContext(newContext);
@@ -169,11 +177,11 @@ export class FeatureHubWebProvider
     } catch (e) {
       return this.refuseContext(e);
     }
+    this.contextInvalid = false;
     if (!cfg) {
       return this.startWith(newContext);
     }
 
-    this.contextInvalid = false;
     if (this.stopped) {
       // nothing can be fetched: the last features serve only the context they belong to
       this.activeSignature = signature;
@@ -185,6 +193,11 @@ export class FeatureHubWebProvider
       return this.endChange();
     }
     this.repeatStale();
+  }
+
+  /** a rejection, as in refuseContext, but there is no state to keep: initialising again starts afresh */
+  private async checkUserWhileClosed(context: EvaluationContext): Promise<void> {
+    this.usableSignature(context);
   }
 
   /**
@@ -232,16 +245,23 @@ export class FeatureHubWebProvider
   ): Promise<void> {
     this.changesInProgress++;
     try {
-      // asked again for the context still awaited: only what is left of the first wait. After that it is a new try
+      // asked again for the context still awaited: only what is left of the first wait. After that, or once nothing
+      // more will come, it is a new try
       const again =
         signature === this.activeSignature &&
+        !this.requestFailed &&
         Date.now() < this.contextChangedAt + this.waitForReadyMs;
       const deadline = (again ? this.contextChangedAt : Date.now()) + this.waitForReadyMs;
 
-      if (!again) {
-        await this.within(deadline, this.changeContext(cfg, context));
+      if (again) {
+        await this.contextRequest;
+      } else {
+        await this.changeContextBy(deadline, cfg, this.changeContext(cfg, context));
       }
       try {
+        // with an interval of 0 nothing asks again
+        // (featurehub-protocol.yaml polling_transport.passive_polling.awaiting_with_zero_interval)
+        if (this.requestFailed && cfg.readiness !== Readyness.Ready) throw this.contextNotReady();
         await this.awaitActiveContext(cfg, deadline);
       } catch (e) {
         // resolutions say so (PROVIDER_NOT_READY) until the features arrive, which may be later
@@ -334,7 +354,7 @@ export class FeatureHubWebProvider
     defaultValue: unknown,
     logger: Logger,
   ): ResolutionDetails<unknown> {
-    if (this.contextInvalid || this.startsWithNextContext) {
+    if (this.contextInvalid || this.startsWithNextContext || this.closedWithUser) {
       try {
         this.usableSignature(context);
       } catch (e) {
@@ -371,7 +391,7 @@ export class FeatureHubWebProvider
     if (this.stopped || signature !== this.activeSignature) {
       throw this.contextNotReady();
     }
-    if (Date.now() - this.contextChangedAt > this.waitForReadyMs) {
+    if (this.contextTimedOut || Date.now() - this.contextChangedAt > this.waitForReadyMs) {
       this.refreshIfStale(this.config!);
       throw this.contextNotReady();
     }

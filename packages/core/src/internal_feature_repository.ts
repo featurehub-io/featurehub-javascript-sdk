@@ -35,6 +35,13 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   receiverForContext?(header: string): ContextReceiver;
 
   /**
+   * Called when a connection is made in place of a closed one. What the closed one brought and catch-and-release still
+   * holds back is dropped, as the new one brings every feature again
+   * (featurehub-protocol.yaml transport.replaced_connection).
+   */
+  connectionReplaced?(): void;
+
+  /**
    * The source of the shared store that supplies every feature in read-only mode: its full sets replace what is held,
    * whatever the versions (feature-store.yaml read_only.repository.full_sets).
    */

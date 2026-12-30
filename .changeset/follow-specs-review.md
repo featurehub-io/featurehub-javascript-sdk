@@ -9,7 +9,7 @@
 "featurehub-openfeature-node-sdk": patch
 ---
 
-Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.4 and feature snapshot protocol 2.5.0:
+Follows FeatureHub protocol 1.28.5, feature store 1.13.2, rollout strategies 2.1.5 and feature snapshot protocol 2.5.1:
 
 **One context's values are no longer given to another**
 
@@ -21,6 +21,12 @@ Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.
 - With catch-and-release, changing the context discards the updates held for the previous one.
 - `FeatureSnapshotStore` refuses to attach to a snapshot server that is sent the context.
 
+- With a server-evaluated key, an OpenFeature provider that is closed and initialised again is still for the same user. Another user's context is refused with `INVALID_CONTEXT`, where it used to be accepted: **if your application initialises one provider object again for another user, create a new provider instead.** In Node, a provider that has had a user must be given their `targetingKey` when it is initialised again, in OpenFeature's global context for example.
+- With a server-evaluated key, an OpenFeature provider whose `configFactory` returns a config that already has its user is for that user. In Node, a failed `initialize` could leave it accepting a second user, who could be given the first one's values. Initialised with no `targetingKey`, the Node provider uses the context the config was built with (an anonymous user's new attributes replace it), and it no longer takes the features held for that context to be those of another plan.
+- Initialising a Node provider that is already running does nothing, where it used to close its connection and make another. With a server-evaluated key, another user's context is refused.
+- After a first context that it could not use and then another, the web provider starts with the next valid one. It stayed in `ERROR`.
+- An OpenFeature provider that is initialised again without being closed, after its first try failed, closes the connection it had and uses the new one. With a server-evaluated key it never became ready.
+- With a server-evaluated key, `build()` for another user is rejected with `UserChangedError` once the config is closed too. It returned as if it had worked.
 - When the context changes quickly, streaming and polling no longer send one context's header with another's `contextSha`. A CDN could then have kept one user's features under another's address.
 - Whatever a request or stream for a previous context is answered with is ignored. A 4xx stopped the SDK for good, though the current context's request was accepted.
 - The first features to arrive for a new context replace the previous one's whatever their versions. An older version was rejected, which left the previous context's value.
@@ -32,6 +38,7 @@ Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.
 - A feature that is renamed in FeatureHub moves to its new key, and the old key has no value. A single update left the value under both, and a late one from before the rename could bring the old key back. The snapshot store and the OpenFeature providers follow it too, and `PROVIDER_CONFIGURATION_CHANGED` has both keys.
 - A store's copy from before a rename or a change of type no longer undoes it.
 - With catch-and-release, a change without a new version (of a lock, a key or a rollout strategy) is released. It was lost.
+- A feature whose version is not a number is ignored, as one without a version is. It was applied, and stored in Redis.
 - Listeners are called once every feature of an update is in place, so they never read half of it.
 - `waitForReady` returns as soon as the features arrive, and on time when they do not. It could take 200 ms longer.
 - The snapshot client never sends an application's own `If-None-Match`. A 304 to its first request left it with no features.
@@ -39,6 +46,15 @@ Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.
 - Repeating a context change in the OpenFeature web provider waits only for what is left of the first wait.
 - The local storage store ignores a late update that is older than what it holds, and does not store a lone update as if it were every feature.
 - Features that arrive just as the context changes are stored for the context they were evaluated for. If a feature listener changed the context, they were also taken for the new context's, so `build()` did not wait.
+- Only the scheme, host and port of a URL are logged, never its path, its query, a user and password, or the API key, at every level and in the errors of failed requests. A query can hold the user's context. Nor is an answer that cannot be read, and of the features received only their keys and versions are. The error for a Redis URL that is not valid does not have its password, and of an error Redis answers with, which can repeat it, only the code is logged (`ERR`, say). The text that comes with an HTTP status is not logged either, nor in `PollingError`'s message. The error for a FeatureHub URL that is not valid is an `InvalidConfigurationError` without the URL: it had the API key. Nothing is logged of a FeatureHub URL that is not valid, or has no `http://` or `https://`, as its password can be anywhere in it. Error reporters that record the local variables of the functions an error passes through no longer get the URL or the API key from a failed request.
+- A YAML store created once FeatureHub's features have arrived is ignored. It removed every feature that is not in its file. With a read-only config it is ignored once the shared store's features have been read.
+- `waitForReady` returns when the config is closed. It waited for its whole time.
+- With passive polling, the OpenFeature providers ask FeatureHub again while they wait for features, at most once an interval. With an interval of 0, a Node resolution whose context's only request has failed no longer waits: it is `PROVIDER_NOT_READY` at once, and `initialize` fails at once if its only request does. A context change in the web provider ends then too, and setting the context again makes a new request.
+- In the web provider, a flag read in the same millisecond that a context change timed out no longer has the earlier context's value.
+- With a server-evaluated key, the OpenFeature providers' first request has the user's context. They made one without it first, and waited for its answer, or opened a stream only to close it.
+- After `closeEdge()`, once a new connection has been made, whatever the old one is still answered with is ignored. Its features could replace the new one's, and a rejection stopped the new one for good. Updates from the old one that catch-and-release still held back are dropped too, as the new one brings every feature again. A custom edge service can be told with the optional `replaced()`.
+- With a server-evaluated key, `newContext().build()` after `closeEdge()` makes a new connection, in the mode the config now has. It kept asking the closed one, so nothing arrived again. Contexts and OpenFeature providers made before that carry on with the new connection, and client-evaluated contexts do too.
+- Reading a flag with `config.feature()` no longer counts as another user of the context, which `config.close()` would have waited for.
 - `build()` returns at once if its stream is closed. It waited for 10 seconds.
 - The Node SDK can be loaded with an invalid `FEATUREHUB_CONNECT_TYPE` or `FEATUREHUB_CONNECT_INTERVAL`, which a read-only config does not use. Creating any other config with one is an error.
 - An OpenFeature provider that is closed and initialised again is no longer told `PROVIDER_STALE` for the connection it had before.
@@ -68,6 +84,10 @@ Follows FeatureHub protocol 1.17.0, feature store 1.8.0, rollout strategies 2.1.
 - A refresh no longer undoes a rename or a change of type that FeatureHub has sent.
 - Stored features of which none is valid, such as `[{}]`, are ignored, rather than removing every feature. This goes for the local storage store too.
 - With a cluster, a deletion that was interrupted corrects the stored sha when it is retried, so that other processes see it, and closing the store while the connection is down disconnects within 5 seconds. It never did.
+- A feature that could not be written, but that another process stored, is removed once FeatureHub has deleted it. It came back at the next refresh.
+- An out-of-date full set no longer leaves Redis with an older version of a feature than the application has, after a newer one could not be written, or came before the first full set.
+- If Redis is emptied, the store writes back what it last held, not features that another process had since deleted.
+- If Redis cannot be read when the store starts, the first read that succeeds writes what FeatureHub has sent, and removes the features it no longer has. An empty Redis stayed empty until FeatureHub's next update. If that write fails, each refresh tries it again; the application was given Redis's older features instead.
 - With a read-only config, Redis's features always win over another store's.
 - It refuses a config with several API keys, as they are different environments.
 - `refreshTimeout` must be more than 0, and `retryUpdateCount: 0` means a single attempt. It used to stop the store loading and disconnecting.

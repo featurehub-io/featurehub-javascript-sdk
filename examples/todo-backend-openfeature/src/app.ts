@@ -33,10 +33,20 @@ FHLog.fhLog.log = (...args: any) => console.log(new Date().toISOString(), "-", .
 FHLog.fhLog.warn = (...args: any) => console.warn(new Date().toISOString(), "-", ...args);
 FHLog.fhLog.error = (...args: any) => console.error(new Date().toISOString(), "-", ...args);
 
+const clientApiKey = process.env["FEATUREHUB_CLIENT_API_KEY"];
 const connectsToFeatureHub =
+  process.env["FEATUREHUB_EDGE_URL"] !== undefined && clientApiKey !== undefined;
+
+// a server-evaluated key is for one user, and this server has many: with one it must not start
+if (
   process.env["FEATUREHUB_EDGE_URL"] !== undefined &&
-  (process.env["FEATUREHUB_CLIENT_API_KEY"] !== undefined ||
-    process.env["FEATUREHUB_SERVER_API_KEY"] !== undefined);
+  (clientApiKey ?? process.env["FEATUREHUB_SERVER_API_KEY"])?.includes("*") === false
+) {
+  console.error(
+    "This server has many users, so it needs a client-evaluated API key (one containing *) in FEATUREHUB_CLIENT_API_KEY. A server-evaluated key is for one user only.",
+  );
+  process.exit(-1);
+}
 
 if (!connectsToFeatureHub && !process.env["FEATUREHUB_LOCAL_YAML"]) {
   console.error(

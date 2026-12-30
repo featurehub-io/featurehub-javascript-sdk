@@ -170,15 +170,14 @@ export function deletedFeature(
   return found && (!deleted.version || deleted.version >= versionOf(found)) ? found : undefined;
 }
 
-/** a feature without a key, version or type is invalid: it is not applied, and in a full set its key
- * counts as not in the set */
+/** a feature without a key, version or type, or whose version is not a number, is invalid: it is not applied, and in
+ * a full set its key counts as not in the set */
 export function isValidFeature(f: FeatureState | undefined | null): f is FeatureState {
   return (
     f !== undefined &&
     f !== null &&
     f.key !== undefined &&
-    f.version !== undefined &&
-    f.version !== null &&
+    Number.isFinite(f.version) &&
     f.type !== undefined &&
     f.type !== null
   );

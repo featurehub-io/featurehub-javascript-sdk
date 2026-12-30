@@ -905,6 +905,109 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
+    describe("a full set after an update that could not be written", () => {
+      const start = async (update: FeatureState) => {
+        const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
+        await store.init();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        redis.watchFailTimes = 1;
+        repo.notify(SSEResultState.Feature, update, "streaming-service");
+        await flushAsync();
+        expect(redis.watchFailTimes).toBe(0); // it was given up
+        return store;
+      };
+      const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[];
+      const ling5 = { ...ling, version: 5 };
+
+      it("removes the feature if another process has stored it, and the set leaves it out", async () => {
+        const store = await start(orm);
+        seedRedis(redis, [ling, orm]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling]);
+
+        await refresh();
+        expect(repo.feature("orm").exists).toBe(false);
+        store.close();
+      });
+
+      it("keeps a newer copy, and a feature this process never had", async () => {
+        const store = await start(orm);
+        seedRedis(redis, [ling, ormV2, fiona]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling, ormV2, fiona]);
+        store.close();
+      });
+
+      it("writes the newer version that the repository keeps", async () => {
+        const store = await start(ling5);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(repo.feature("ling").version).toBe(5);
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("writes the newer version if Redis has been emptied", async () => {
+        const store = await start(ling5);
+        redis.store.clear();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("uses the set's copy of a feature that has been renamed", async () => {
+        const store = await start(ling5);
+        redis.store.clear();
+        const renamed = { ...ling, key: "lingling-kwong", version: 2 };
+        repo.notify(SSEResultState.Features, [renamed], "streaming-service");
+        await flushAsync();
+        expect(repo.feature("lingling-kwong").version).toBe(2);
+        expect(stored()).toEqual([renamed]);
+        store.close();
+      });
+    });
+
+    // Redis is empty, and a lone feature is never written as every feature
+    describe("single features received before the first full set", () => {
+      const ling5 = { ...ling, version: 5 };
+      const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`)!) as FeatureState[];
+
+      it.each([
+        ["once connected", true],
+        ["while connecting", false],
+      ])("writes the newer version that the repository keeps: %s", async (_when, connected) => {
+        const { store } = makeStore(redis, repo);
+        const init = store.init();
+        if (connected) await init;
+        repo.notify(SSEResultState.Feature, ling5, "streaming-service");
+        if (connected) await flushAsync();
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await init;
+        await flushAsync();
+        expect(repo.feature("ling").version).toBe(5);
+        expect(stored()).toEqual([ling5]);
+        store.close();
+      });
+
+      it("removes one that the set leaves out, if another process has stored it", async () => {
+        const { store } = makeStore(redis, repo);
+        await store.init();
+        repo.notify(SSEResultState.Feature, orm, "streaming-service");
+        await flushAsync();
+        seedRedis(redis, [ling, orm]);
+        repo.notify(SSEResultState.Features, [ling], "streaming-service");
+        await flushAsync();
+        expect(stored()).toEqual([ling]);
+        await refresh();
+        expect(repo.feature("orm").exists).toBe(false);
+        store.close();
+      });
+    });
+
     describe("a removal that could not be written", () => {
       const start = async () => {
         const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
@@ -1410,6 +1513,160 @@ describe("RedisSessionStore", () => {
       expect(cluster.store.get(`featurehub_${ENV_ID}_sha`)).toBe(computeSha([ling, newer]));
       expect(vi.getTimerCount()).toBe(0);
       vi.useRealTimers();
+    });
+  });
+
+  // feature-store.yaml redis_store.write: known_features = to_write
+  describe("what is written once Redis has lost everything", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    const fiona = feat({ id: "fiona", key: "fiona" });
+    const stored = () => JSON.parse(redis.store.get(`featurehub_${ENV_ID}`) ?? "[]");
+
+    it("does not have a feature another process had deleted before this one's last write", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await flushAsync();
+      seedRedis(redis, [orm]); // another process hears of the deletion first
+      repo.notify(SSEResultState.Feature, { ...orm, version: 2 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([{ ...orm, version: 2 }]);
+
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, { ...orm, version: 3 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([{ ...orm, version: 3 }]);
+      store.close();
+    });
+
+    it("has one that another process had added, and the names FeatureHub last sent", async () => {
+      const { store } = makeStore(redis, repo);
+      await store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await flushAsync();
+      seedRedis(redis, [ling, orm, fiona]);
+      const renamed = { ...ling, key: "lingling" };
+      repo.notify(SSEResultState.Feature, renamed, "streaming-service");
+      await flushAsync();
+
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, { ...orm, version: 2 }, "streaming-service");
+      await flushAsync();
+      expect(stored()).toEqual([renamed, { ...orm, version: 2 }, fiona]);
+      // the repository has not been given fiona yet
+      redis.emit("ready");
+      await flushAsync();
+      await flushAsync();
+      expect(repo.feature("fiona").exists).toBe(true);
+      store.close();
+    });
+  });
+
+  // feature-store.yaml redis_store.attach.on_error
+  describe("a first read that only succeeds later", () => {
+    const ling = feat({ id: "ling", key: "ling" });
+    const orm = feat({ id: "orm", key: "orm" });
+    const stored = () =>
+      JSON.parse(redis.store.get(`featurehub_${ENV_ID}`) ?? "[]").map((f: FeatureState) => f.key);
+    beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    const startWithoutRedis = async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      redis.readFailTimes = 1000;
+      const initialised = store.init();
+      repo.notify(SSEResultState.Features, [ling], "streaming-service");
+      await initialised;
+      await flushAsync();
+      redis.readFailTimes = 0;
+      return store;
+    };
+
+    it("writes what FeatureHub sent to an empty Redis, without waiting for its next update", async () => {
+      const store = await startWithoutRedis();
+      expect(redis.store.size).toBe(0);
+      redis.emit("ready");
+      await flushAsync();
+      expect(stored()).toEqual(["ling"]);
+      store.close();
+    });
+
+    it.each([
+      ["a refresh", () => redis.emit("ready")],
+      [
+        "an update",
+        () => repo.notify(SSEResultState.Feature, { ...ling, version: 2 }, "streaming-service"),
+      ],
+      ["a full set", () => repo.notify(SSEResultState.Features, [ling], "streaming-service")],
+      ["a deletion", () => repo.notify(SSEResultState.DeleteFeature, feat({ id: "x" }), "sse")],
+    ])("removes what FeatureHub no longer has when it is %s", async (_name, act) => {
+      seedRedis(redis, [ling, orm]);
+      const store = await startWithoutRedis();
+      act();
+      await flushAsync();
+      await flushAsync();
+      expect(stored()).toEqual(["ling"]);
+      expect(repo.feature("orm").exists).toBe(false);
+      store.close();
+    });
+
+    it.each([
+      ["what FeatureHub sent while Redis could not be read", startWithoutRedis],
+      [
+        "what FeatureHub sent while the store connected",
+        async () => {
+          const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+          redis.watchFailTimes = 2;
+          const initialised = store.init();
+          repo.notify(SSEResultState.Features, [ling], "streaming-service");
+          await initialised;
+          return store;
+        },
+      ],
+    ])("tries the write of %s again at each refresh, until it succeeds", async (_name, start) => {
+      seedRedis(redis, [{ ...ling, version: 0 }, orm]);
+      const store = await start();
+      for (let refresh = 0; refresh < 2; refresh++) {
+        redis.watchFailTimes = 2;
+        redis.emit("ready");
+        await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0)); // it was given up
+        await flushAsync();
+        expect(stored()).toEqual(["ling", "orm"]);
+        expect(repo.feature("orm").exists).toBe(false);
+        expect(repo.feature("ling").version).toBe(1);
+      }
+
+      // another process adds one meanwhile, which is not FeatureHub's to have removed
+      const tofu = feat({ id: "tofu", key: "tofu" });
+      seedRedis(redis, [{ ...ling, version: 0 }, orm, tofu]);
+      redis.emit("ready");
+      await vi.waitFor(() => expect(stored()).toEqual(["ling", "tofu"]));
+      await flushAsync();
+      expect(repo.feature("orm").exists).toBe(false);
+      expect(repo.feature("tofu").exists).toBe(true);
+
+      // and only until then: a refresh only reads
+      redis.store.clear();
+      redis.emit("ready");
+      await flushAsync();
+      expect(redis.store.size).toBe(0);
+      store.close();
+    });
+
+    it("loads what is stored, with a newer single feature, though the write is given up", async () => {
+      seedRedis(redis, [{ ...ling, version: 0 }, orm]);
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      redis.watchFailTimes = 2;
+      const initialised = store.init();
+      repo.notify(SSEResultState.Feature, ling, "streaming-service");
+      await initialised;
+      redis.emit("ready");
+      await vi.waitFor(() => expect(repo.feature("orm").exists).toBe(true));
+      await flushAsync();
+      expect(repo.feature("ling").version).toBe(1);
+      expect(stored()).toEqual(["ling", "orm"]);
+      store.close();
     });
   });
 

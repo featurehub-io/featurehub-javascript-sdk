@@ -223,6 +223,9 @@ export interface FeatureHubConfig {
    */
   readonly sendsContext?: boolean;
 
+  /** Polling with an interval of 0: each context's features are asked for once, and a failed request is not retried. */
+  readonly pollsOnce?: boolean;
+
   /**
    * The features come from a shared store alone, which is only read, and there is no connection to FeatureHub
    * (feature-store.yaml read_only).
@@ -239,12 +242,30 @@ export interface FeatureHubConfig {
   init(): FeatureHubConfig;
 
   /**
+   * With a server-evaluated key, the context the application last built, which says who the config's one user is.
+   * Undefined if it has built none.
+   *
+   * @internal for the OpenFeature providers
+   */
+  readonly builtContext?: ContextRecord | undefined;
+
+  /**
+   * Creates the connection, as init() does, but asks for nothing: the first context to be built does, so with a
+   * server-evaluated key no request is made without the user's context.
+   *
+   * @internal for the OpenFeature providers
+   * @throws whatever is wrong with the configuration, which build() only logs
+   */
+  prepareConnection?(): void;
+
+  /**
    * Waits until the repository reaches Ready state, polling every 200ms. Ensures the edge service
    * has had its poll method called. Returns the final Readyness state.
    *
    * @param timeoutMs - maximum time to wait in milliseconds (default: 10000)
+   * @param endIfOnlyRequestFails - with a polling interval of 0, end the wait once the request `init` made has failed
    */
-  waitForReady(timeoutMs?: number): Promise<Readyness>;
+  waitForReady(timeoutMs?: number, endIfOnlyRequestFails?: boolean): Promise<Readyness>;
 
   // close any server connections
   close(): void;

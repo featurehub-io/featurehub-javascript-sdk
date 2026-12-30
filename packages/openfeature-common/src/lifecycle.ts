@@ -20,6 +20,7 @@ import {
   isSameFeature,
   isStoreSource,
   Readyness,
+  ServerEvalFeatureContext,
   updatedFeatures,
 } from "featurehub-javascript-core-sdk";
 
@@ -45,6 +46,11 @@ import {
 // both platforms have it, but this package's tsconfig has neither the DOM nor the node types
 declare const setTimeout: (callback: () => void, ms: number) => unknown;
 declare const clearTimeout: (timer: unknown) => void;
+declare const setInterval: (callback: () => void, ms: number) => unknown;
+declare const clearInterval: (timer: unknown) => void;
+
+const ASK_AGAIN_MS = 1000;
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
 /** How the provider keeps its local repository up to date. */
 export type Transport = "streaming" | "polling" | "passive";
@@ -165,6 +171,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   private readonly readOnly: boolean;
 
   protected config?: FeatureHubConfig;
+  /** a config that was not started, as its user is another than the context's: it waits for its own */
+  private unstarted?: FeatureHubConfig | undefined;
   /**
    * Features are held and resolve: readiness is Ready, or Stale (a context change in progress, or a
    * connection that stopped for good after delivering features; featurehub-protocol.yaml repository.readiness).
@@ -183,7 +191,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** the context whose features are held; not the active one while a context change is in progress */
   protected heldSignature: string | undefined;
   /** Server-evaluated keys: the one user the provider is for, once a context has said who it is */
-  private user: { key: string | undefined } | undefined;
+  protected user: { key: string | undefined } | undefined;
   /** when the active context became active */
   protected contextChangedAt = 0;
   /** the active context's features did not arrive in time, and OpenFeature has been told that the change is over */
@@ -259,8 +267,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** Transport used when the options do not select one; undefined keeps the config's own mode. */
   protected abstract get defaultTransport(): Transport | undefined;
 
-  /** Creates the config, wires its listeners, applies the transport and calls `init()`. */
-  protected startConfig(): FeatureHubConfig {
+  private newConfig(): FeatureHubConfig {
     const cfg = this.options.configFactory
       ? this.options.configFactory({ ...this.options, host: this.host, apiKey: this.apiKey })
       : this.createConfig();
@@ -270,6 +277,25 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         "The `configFactory` must return a read-only config (EdgeFeatureHubConfig.readOnly) in read-only mode.",
       );
     }
+    return cfg;
+  }
+
+  /**
+   * Server-evaluated keys: the context that the application has already built the config's connection for, which says
+   * who its one user is (featurehub-protocol.yaml one_user_enforced.known_before_initialisation). Undefined if none.
+   * @throws AnotherUserError if the provider is another user's
+   */
+  protected knownContext(): EvaluationContext | undefined {
+    const cfg = (this.unstarted ??= this.newConfig());
+    const known = cfg.builtContext as EvaluationContext | undefined; // undefined from SDK versions without it
+    if (known) this.usableSignature(known);
+    return known;
+  }
+
+  /** Creates the config, wires its listeners, applies the transport and starts the connection. */
+  protected startConfig(): FeatureHubConfig {
+    const cfg = this.unstarted ?? this.newConfig();
+    this.unstarted = undefined;
     this.config = cfg;
 
     if (this.apiKey === undefined) {
@@ -319,7 +345,13 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     if (!this.readOnly) {
       applyTransport(cfg, this.options, this.defaultTransport);
     }
-    cfg.init();
+    if (!this.clientEval && cfg.prepareConnection) {
+      // the context change that follows makes the first request
+      // (featurehub-protocol.yaml providers.initialisation.first_request)
+      cfg.prepareConnection();
+    } else {
+      cfg.init();
+    }
     return cfg;
   }
 
@@ -335,7 +367,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     cfg: FeatureHubConfig,
     waitMs: number = this.waitForReadyMs,
   ): Promise<void> {
-    const readiness = await cfg.waitForReady(waitMs);
+    const waitUntil = Date.now() + waitMs;
+    // with an interval of 0 nothing asks again (featurehub-protocol.yaml polling_transport.interval.zero_polls_once)
+    const readiness = this.requestFailed
+      ? cfg.readiness
+      : await this.waitAskingAgain(cfg, waitMs, true);
     const stopped = this.stopped || cfg.connectionFailed === true || cfg.environmentStale === true;
 
     if (readiness === Readyness.Failed) {
@@ -349,7 +385,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       // the connection keeps trying: when the features arrive, READY takes OpenFeature out of ERROR
       this.started = true;
       throw new Error(
-        `FeatureHub did not become ready within ${this.waitForReadyMs}ms (readiness: ${readiness}).`,
+        cfg.pollsOnce && Date.now() < waitUntil
+          ? `FeatureHub's only request, with a polling interval of 0, failed (readiness: ${readiness}).`
+          : `FeatureHub did not become ready within ${this.waitForReadyMs}ms (readiness: ${readiness}).`,
       );
     }
     this.ready = true;
@@ -376,6 +414,16 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       if (this.user.key !== key) throw new AnotherUserError();
     }
     return signature;
+  }
+
+  /** it has started, and has features */
+  protected get running(): boolean {
+    return this.config !== undefined && this.started && this.ready;
+  }
+
+  /** it is closed, or has not been able to start again, and is still for the user it had */
+  protected get closedWithUser(): boolean {
+    return !this.config && this.user !== undefined;
   }
 
   /** the context it started with had no user, which is not to say an anonymous one: the next says who it is */
@@ -414,8 +462,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const signature = this.activeSignature;
 
     if (this.heldSignature !== signature && !this.stopped) {
-      this.refreshIfStale(cfg);
-      const readiness = await cfg.waitForReady(Math.max(0, deadline - Date.now()));
+      const readiness = await this.waitAskingAgain(cfg, Math.max(0, deadline - Date.now()));
       if (readiness === Readyness.Ready && this.activeSignature === signature) {
         this.heldSignature = signature;
       }
@@ -423,6 +470,31 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
 
     if (this.config !== cfg || this.heldSignature !== signature) {
       throw this.contextNotReady();
+    }
+  }
+
+  /**
+   * Waits until the features are there. With passive polling only a read asks FeatureHub again, and none may come while
+   * this waits (featurehub-protocol.yaml polling_transport.passive_polling.awaiting_features).
+   */
+  private async waitAskingAgain(
+    cfg: FeatureHubConfig,
+    waitMs: number,
+    endIfOnlyRequestFails = false,
+  ): Promise<Readyness> {
+    // the connection decides whether an interval has passed, and FeatureHub can change how long that is
+    const ask = () => {
+      if (this.config === cfg && !this.stopped) this.refreshIfStale(cfg);
+    };
+    if (cfg.edgeType !== EdgeType.REST_PASSIVE || cfg.pollsOnce) {
+      return cfg.waitForReady(waitMs, endIfOnlyRequestFails);
+    }
+    ask();
+    const timer = setInterval(ask, ASK_AGAIN_MS);
+    try {
+      return await cfg.waitForReady(waitMs);
+    } finally {
+      clearInterval(timer);
     }
   }
 
@@ -459,6 +531,42 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     }
   }
 
+  /** the only request there will be for the active context's features has failed (a polling interval of 0) */
+  protected requestFailed = false;
+  /** ends with the last change of context, or its deadline */
+  protected contextRequest: Promise<void> = Promise.resolve();
+
+  /** Changes the context, waiting until the deadline at most, and notes whether its only request failed */
+  protected changeContextBy(
+    deadline: number,
+    cfg: FeatureHubConfig,
+    changed: Promise<unknown>,
+  ): Promise<void> {
+    this.contextRequest = this.contextChangedBy(deadline, cfg, changed);
+    return this.contextRequest;
+  }
+
+  private async contextChangedBy(
+    deadline: number,
+    cfg: FeatureHubConfig,
+    changed: Promise<unknown>,
+  ): Promise<void> {
+    this.requestFailed = false;
+    const asked = Date.now();
+    let answered = false;
+    await this.within(
+      deadline,
+      changed.then(() => (answered = true)),
+    );
+    // build() also ends if the answer takes too long, but then it may still come
+    this.requestFailed =
+      answered &&
+      this.config === cfg &&
+      cfg.pollsOnce === true &&
+      cfg.readiness !== Readyness.Ready &&
+      Date.now() - asked < ServerEvalFeatureContext.featuresTimeoutMs;
+  }
+
   /** Waits for the work, or until the deadline, whichever is first; the readiness check that follows decides. */
   protected async within(deadline: number, work: Promise<unknown>): Promise<void> {
     let timer: unknown;
@@ -466,7 +574,11 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       await Promise.race([
         work,
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+          // a longer timer, such as one with no limit, would end at once
+          timer = setTimeout(
+            resolve,
+            Math.min(LONGEST_TIMER_MS, Math.max(0, deadline - Date.now())),
+          );
         }),
       ]);
     } finally {
@@ -517,12 +629,14 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.sharedContext = undefined;
     this.activeSignature = undefined;
     this.heldSignature = undefined;
-    this.user = undefined;
+    // not the user: a provider with a server-evaluated key is for the same one if it is initialised again
+    // (featurehub-protocol.yaml one_user_enforced.afterwards)
     this.contextTimedOut = false;
     this.contextInvalid = false;
     this.sourceAnswered = false;
-    const cfg = this.config;
+    const cfg = this.config ?? this.unstarted;
     this.config = undefined;
+    this.unstarted = undefined;
     try {
       // forceClose tears down the edge, repository and usage adapter regardless
       // of any reference counting on a shared server-eval context

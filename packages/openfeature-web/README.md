@@ -39,7 +39,7 @@ const enabled = client.getBooleanValue("checkout-v2", false);
 
 ## API keys
 
-- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. **A server-evaluated key is for one user, one provider and one context: never, ever use it with more than one user.** The context the provider starts with says who the user is, so set it first. A context with no `targetingKey` is an anonymous user. After that, a context with another `targetingKey` is refused, and so is signing in or out: nothing is fetched, and the provider is in `ERROR` with `INVALID_CONTEXT` until the user's own context is set again. For another user, close the provider and create a new one:
+- **Server-evaluated keys** (recommended in a browser): FeatureHub evaluates the features for your application's context, so your rollout strategies never reach the browser. **A server-evaluated key is for one user, one provider and one context: never, ever use it with more than one user.** The context the provider starts with says who the user is, so set it first. A context with no `targetingKey` is an anonymous user. After that, a context with another `targetingKey` is refused, and so is signing in or out: nothing is fetched, and the provider is in `ERROR` with `INVALID_CONTEXT` until the user's own context is set again. Closing the provider and initialising the same object again does not change whose it is. For another user, close the provider and create a new one:
 
   ```ts
   await OpenFeature.setContext({ targetingKey: "user-456" });
@@ -198,6 +198,8 @@ const provider = new FeatureHubWebProvider({
   },
 });
 ```
+
+With a server-evaluated key, a config whose context you have already built (`config.newContext().userKey(…).build()`) already has its one user, so give OpenFeature the same user's context. Any other is refused, as above.
 
 A value an interceptor supplies as a string is converted to the type you ask for.
 

@@ -8,6 +8,7 @@ import {
 import {
   EdgeFeatureHubConfig,
   type EdgeService,
+  FeatureHubEventSourceClient,
   type FeatureRolloutStrategy,
   type FeatureState,
   type FeatureValueInterceptor,
@@ -631,21 +632,94 @@ describe("a context change whose features arrive late", () => {
     await OpenFeature.setProviderAndWait(domain, provider);
 
     await OpenFeature.setContext(domain, { plan: "paid" });
-    expect(client.getStringDetails("kwong_pastry", "chago").errorCode).toBe(
-      ErrorCode.PROVIDER_NOT_READY,
-    );
+    // read in the very millisecond the wait ended
+    const { contextChangedAt } = provider as unknown as { contextChangedAt: number };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(contextChangedAt + 60);
+    const details = client.getStringDetails("kwong_pastry", "chago");
+    clock.mockRestore();
+    expect(details.errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
     expect(changed).toEqual([]);
     answer("durian");
     await tick();
     expect(changed).toEqual([["kwong_pastry"]]);
     expect(client.getStringValue("kwong_pastry", "chago")).toBe("durian");
 
-    const inTime = OpenFeature.setContext(domain, { targetingKey: "fiona" });
+    const inTime = OpenFeature.setContext(domain, { plan: "gold" });
     await tick();
     answer("tofu");
     await inTime;
     await tick();
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe("tofu");
     expect(changed.length).toBe(1);
+  });
+});
+
+// featurehub-protocol.yaml polling_transport.passive_polling.awaiting_with_zero_interval
+describe("a context change with a polling interval of 0, whose request fails", () => {
+  let up: boolean;
+  let requests: number;
+
+  beforeEach(() => {
+    up = true;
+    requests = 0;
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      await new Promise((r) => setTimeout(r, 20));
+      if (!up) return new Response("", { status: 503 });
+      const value = `mango ${requests}`;
+      const features = [
+        { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value, l: false },
+      ];
+      return new Response(JSON.stringify([{ id: "env-ling", features }]));
+    });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await OpenFeature.clearProviders();
+    await OpenFeature.clearContexts();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 0 }],
+    ["active", { transport: "polling" as const, pollIntervalMs: 0 }],
+  ])("ends then, and asking again makes a new request (%s)", async (mode, options) => {
+    const domain = `zero-${mode}`;
+    const setPlan = (plan: string) =>
+      OpenFeature.setContext(domain, { targetingKey: "ling", plan });
+    const client = OpenFeature.getClient(domain);
+    await setPlan("free");
+    await OpenFeature.setProviderAndWait(
+      domain,
+      new FeatureHubWebProvider({
+        host: "http://localhost:8085",
+        apiKey: "default/env-ling/server",
+        waitForReadyMs: 4000,
+        ...options,
+      }),
+    );
+    const before = requests;
+    const held = `mango ${before}`;
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(held);
+
+    up = false;
+    const started = Date.now();
+    const first = setPlan("paid");
+    await tick();
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(held); // still being asked for
+    await Promise.all([first, setPlan("paid")]); // the second waits for the same request
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(requests).toBe(before + 1);
+    expect(client.getStringDetails("kwong_pastry", "chago")).toMatchObject({
+      value: "chago",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+
+    up = true;
+    await setPlan("paid");
+    expect(requests).toBe(before + 2);
+    expect(client.getStringValue("kwong_pastry", "chago")).toBe(`mango ${before + 2}`);
   });
 });
 
@@ -697,4 +771,278 @@ describe("passive polling whose first request failed", () => {
       }
     },
   );
+});
+
+// featurehub-protocol.yaml providers.initialisation.first_request
+describe("the first request with a server-evaluated key", () => {
+  const lings = { targetingKey: "ling", plan: "free" };
+  const provider = (options: object) =>
+    new FeatureHubWebProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/server",
+      waitForReadyMs: 2000,
+      ...options,
+    });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["passive", { cacheTimeToLiveMs: 60000 }],
+    ["passive, once", { cacheTimeToLiveMs: 0 }],
+    ["active", { pollIntervalMs: 60000 }],
+    ["active, once", { pollIntervalMs: 0 }],
+  ])("is the only one, and has the user's context (%s)", async (_mode, options) => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      expect(url).not.toContain("contextSha=0&");
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider(options);
+    await p.initialize(lings);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
+  it("is not made by a flag read before initialisation", async () => {
+    const sent: Array<string | null> = [];
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("x-featurehub"));
+      return new Response(JSON.stringify([{ id: "env-ling", features: [] }]));
+    });
+    const p = provider({ cacheTimeToLiveMs: 60000 });
+    expect(await p.resolveStringEvaluation("tofu", "juad", lings, console)).toMatchObject({
+      value: "juad",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([]);
+    await p.initialize(lings);
+    expect(sent).toEqual(["plan=free,userkey=ling"]);
+    await p.onClose();
+  });
+
+  it("is the only stream", async () => {
+    const opened: string[] = [];
+    vi.stubGlobal("window", {});
+    const original = FeatureHubEventSourceClient.eventSourceProvider;
+    FeatureHubEventSourceClient.eventSourceProvider = (url) => {
+      opened.push(url);
+      return {
+        addEventListener: (name: string, listener: (e: unknown) => void) => {
+          if (name === "features") setTimeout(() => listener({ data: "[]", lastEventId: "" }), 20);
+        },
+        close: () => {},
+      } as never;
+    };
+    try {
+      const p = provider({ transport: "streaming" });
+      await p.initialize(lings);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).not.toContain("contextSha=0&");
+      await p.onClose();
+    } finally {
+      FeatureHubEventSourceClient.eventSourceProvider = original;
+    }
+  });
+
+  it("is not made with an invalid configuration, which fails initialisation", async () => {
+    const p = provider({
+      configFactory: () => {
+        const config = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/server");
+        config.edgeServiceProvider(() => {
+          throw new Error("fwend is missing");
+        });
+        return config;
+      },
+    });
+    await expect(p.initialize(lings)).rejects.toThrow("fwend is missing");
+    await p.onClose();
+  });
+});
+
+// featurehub-protocol.yaml conformance another-user-after-restart
+describe("a provider with a server-evaluated key that is closed and initialised again", () => {
+  const ling = (plan: string) => ({ targetingKey: "ling", plan });
+  const REFUSED = { value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT };
+
+  function create(apiKey: string, failsFirst = false) {
+    const headers: string[] = [];
+    const closed: string[] = [];
+    const provider = new FeatureHubWebProvider({
+      host: "http://localhost:8085",
+      apiKey,
+      waitForReadyMs: 200,
+      configFactory: (options) => {
+        const config = new EdgeFeatureHubConfig(options.host, options.apiKey);
+        config.edgeServiceProvider((repo) => {
+          const answer = (value: string) =>
+            repo.notify(SSEResultState.Features, [feature(value)], "test");
+          return {
+            contextChange: async (header) => {
+              headers.push(header);
+              if (!failsFirst || headers.length > 1) answer(`for ${header}`);
+            },
+            clientEvaluated: () => apiKey.includes("*"),
+            requiresReplacementOnHeaderChange: () => false,
+            close: () => void closed.push("closed"),
+            poll: async () => {
+              if (apiKey.includes("*")) answer("for everyone");
+            },
+          };
+        });
+        return config;
+      },
+    });
+    const read = (context: object) =>
+      provider.resolveStringEvaluation("kwong_pastry", "tofu", context as never, console);
+    return { provider, headers, read, closed };
+  }
+
+  it("starts afresh when initialised again without being closed, after failing", async () => {
+    const { provider, headers, read, closed } = create("default/env-ling/sirilak", true);
+    await expect(provider.initialize(ling("free"))).rejects.toThrow("did not become ready");
+    expect(closed).toEqual([]);
+    await provider.initialize(ling("free"));
+    expect(closed).toEqual(["closed"]);
+    expect(headers).toHaveLength(2);
+    expect(read(ling("free"))).toMatchObject({ value: "for plan=free,userkey=ling" });
+    await provider.onClose();
+  });
+
+  it.each([
+    ["another user", { targetingKey: "orm", plan: "free" }],
+    ["a sign-out", { plan: "free" }],
+  ])("is still for the same user, refusing %s", async (_, other) => {
+    const { provider, headers, read } = create("default/env-ling/sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+
+    // while it is closed
+    expect(read(other)).toMatchObject(REFUSED);
+    await expect(provider.onContextChange(ling("free"), other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+
+    // starting again
+    const restarted = provider.initialize(other);
+    await expect(restarted).rejects.toThrow(/create a new one/);
+    await expect(restarted).rejects.not.toThrow(/ling|orm/);
+    expect(read(other)).toMatchObject(REFUSED);
+    expect(headers).toEqual(["plan=free,userkey=ling"]);
+
+    // the same user's plan may change
+    await provider.initialize(ling("paid"));
+    expect(read(ling("paid"))).toMatchObject({ value: "for plan=paid,userkey=ling" });
+    await expect(provider.onContextChange(ling("paid"), other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+    expect(read(other)).toMatchObject(REFUSED);
+    expect(headers).toEqual(["plan=free,userkey=ling", "plan=paid,userkey=ling"]);
+    await provider.onClose();
+  });
+
+  it("is not in error for the user's own context after refusing another while closed", async () => {
+    const { provider, read } = create("default/env-ling/sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+    await expect(provider.onContextChange(ling("free"), {})).rejects.toThrow();
+    await provider.onContextChange({}, ling("free"));
+    await provider.initialize(ling("free"));
+    expect(read(ling("free"))).toMatchObject({ value: "for plan=free,userkey=ling" });
+    await provider.onClose();
+  });
+
+  it("takes any user with a client-evaluated key", async () => {
+    const { provider, read } = create("default/env-ling/kornaphat*sirilak");
+    await provider.initialize(ling("free"));
+    await provider.onClose();
+    await provider.initialize({ targetingKey: "orm" });
+    expect(read({ targetingKey: "orm" })).toMatchObject({ value: "for everyone" });
+    await provider.onClose();
+  });
+});
+
+// featurehub-protocol.yaml conformance user-known-before-initialisation
+describe("a server-evaluated key whose user is known before the web provider is initialised", () => {
+  const ling = (plan: string) => ({ targetingKey: "ling", plan });
+  const FREE = "plan=free,userkey=ling";
+  const PAID = "plan=paid,userkey=ling";
+
+  /** the application has built the config's context itself */
+  async function given() {
+    const requests: string[] = [];
+    const silent = new Set<string>();
+    const config = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/sirilak");
+    config.edgeServiceProvider((repo) => ({
+      contextChange: async (header) => {
+        requests.push(header);
+        if (silent.has(header)) return;
+        repo.notify(SSEResultState.Features, [feature(`for ${header}`)], "test");
+      },
+      clientEvaluated: () => false,
+      requiresReplacementOnHeaderChange: () => false,
+      close: () => {},
+      poll: async () => {},
+    }));
+    await config.newContext().userKey("ling").attributeValue("plan", "free").build();
+    const provider = new FeatureHubWebProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/sirilak",
+      waitForReadyMs: 50,
+      configFactory: () => config,
+    });
+    const read = (context: object) =>
+      provider.resolveStringEvaluation("kwong_pastry", "tofu", context as never, console);
+    return { config, provider, requests, silent, read };
+  }
+
+  it.each([
+    ["another user", { targetingKey: "orm", plan: "free" }],
+    ["a sign-out", {}],
+  ])("refuses %s, with no request, until its own user is given", async (_, other) => {
+    const { config, provider, requests, read } = await given();
+    await expect(provider.initialize(other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+    await expect(provider.onContextChange({}, other)).rejects.toMatchObject({
+      code: ErrorCode.INVALID_CONTEXT,
+    });
+    expect(read(other)).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(requests).toEqual([FREE]);
+    expect(config.closed).toBe(false);
+
+    await provider.onContextChange(other, ling("paid"));
+    expect(read(ling("paid"))).toMatchObject({ value: `for ${PAID}` });
+    expect(read(other)).toMatchObject({ value: "tofu", errorCode: ErrorCode.INVALID_CONTEXT });
+    expect(requests).toEqual([FREE, PAID]);
+    await provider.onClose();
+  });
+
+  it("uses the features that its user already has", async () => {
+    const { provider, read } = await given();
+    await provider.initialize(ling("free"));
+    const resolution = read(ling("free"));
+    expect(resolution).toMatchObject({ value: `for ${FREE}` });
+    expect(resolution.reason).not.toBe("STALE");
+    await provider.onClose();
+  });
+
+  it("does not take the features held for the user's plan to be another plan's", async () => {
+    const { provider, silent, read } = await given();
+    silent.add(PAID);
+    await expect(provider.initialize(ling("paid"))).rejects.toThrow("did not become ready");
+    await tick();
+    expect(read(ling("paid"))).toMatchObject({
+      value: "tofu",
+      errorCode: ErrorCode.PROVIDER_NOT_READY,
+    });
+    await provider.onClose();
+  });
 });

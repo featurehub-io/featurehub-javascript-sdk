@@ -57,6 +57,8 @@ describe("a config with a server-evaluated key is for one user", () => {
     ["a sign-in", undefined, (c) => c.userKey("ling")],
     ["a sign-out", "ling", (c) => c.userKey(undefined)],
     ["a sign-out with an empty key", "ling", (c) => c.userKey("")],
+    // the same letters to read, but not the same characters
+    ["a key equal only by Unicode equivalence", "ling\u00e9", (c) => c.userKey("linge\u0301")],
   ])("refuses %s, and stays as it was", async (_, first, change) => {
     const context = await config.newContext().userKey(first).attributeValue("plan", "free").build();
     const before = { ...context.attributes };
@@ -106,6 +108,32 @@ describe("a config with a server-evaluated key is for one user", () => {
     await context.userKey("orm").build();
     await context.userKey(undefined).build();
     expect(context.attributes).toEqual({});
+  });
+
+  // featurehub-protocol.yaml conformance another-user-after-restart: a closed config cannot be started again
+  it("refuses another user once it is closed too", async () => {
+    const context = await config
+      .newContext()
+      .userKey("ling")
+      .attributeValue("plan", "free")
+      .build();
+    config.forceClose();
+
+    await expect(context.userKey("orm").build()).rejects.toBeInstanceOf(UserChangedError);
+    await expect(context.userKey(undefined).build()).rejects.toBeInstanceOf(UserChangedError);
+    expect(context.attributes["userkey"]).toBe("ling");
+    await context.attributeValue("plan", "paid").build();
+    expect(headers).toEqual([LING]);
+  });
+
+  it("says which context was last built, and so who the user is", async () => {
+    expect(config.builtContext).toBeUndefined();
+    const context = config.newContext().userKey("ling").attributeValue("plan", "free");
+    expect(config.builtContext).toBeUndefined();
+    await context.build();
+    expect(config.builtContext).toEqual({ userkey: "ling", plan: "free" });
+    context.attributeValue("plan", "paid");
+    expect(config.builtContext).toEqual({ userkey: "ling", plan: "free" });
   });
 
   it("gives a new config once the shared one is closed, as another user needs", () => {
