@@ -20,3 +20,4 @@ Follows FeatureHub protocol 1.28.8:
 - A connection that a listener replaces while it is still being made is closed. It was left open beside the newer one.
 - A connection that brings features and then can't be made leaves readiness `Stale`, not `Ready`.
 - A `data:` URL can have a `%` in it.
+- With catch-and-release on, if that new connection is itself replaced before its features are released, readiness is `Stale` again: they are dropped, and those in use are from before the first one stopped.

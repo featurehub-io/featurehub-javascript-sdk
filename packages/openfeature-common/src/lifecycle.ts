@@ -199,7 +199,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** the application's context is one FeatureHub cannot represent, which is an error until it gives another */
   protected contextInvalid = false;
   /** FeatureHub has sent a full set for the context: a store's features may be out of date from then on */
-  private sourceAnswered = false;
+  protected sourceAnswered = false;
 
   protected started = false;
   /** the connection there is has stopped for good (connection failed, or environment stale); another may replace it */

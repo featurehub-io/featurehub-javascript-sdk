@@ -2,7 +2,12 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { OpenFeature, ProviderEvents } from "@openfeature/web-sdk";
-import { EdgeFeatureHubConfig, FeatureValueType } from "featurehub-javascript-client-sdk";
+import {
+  EdgeFeatureHubConfig,
+  FeatureValueType,
+  type InternalFeatureRepository,
+  SSEResultState,
+} from "featurehub-javascript-client-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { FeatureHubWebProvider } from "../provider";
@@ -140,4 +145,44 @@ it("keeps the features held if the plan changes and goes back while its own is s
   await answer(2, "free again");
   await vi.waitFor(() => expect(client.getStringValue("kwong_pastry", "none")).toBe("free again"));
   await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+});
+
+it("asks again for a context given again, if only a store has brought features for it", async () => {
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubWebProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling",
+    configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+    pollIntervalMs: 0,
+  });
+  const free = { targetingKey: "ling", plan: "free" };
+  await OpenFeature.setContext(free);
+  const started = OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  await vi.waitFor(() => expect(requests.length).toBe(1));
+  const stored = { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value: "stored" };
+  (config.repository() as InternalFeatureRepository).notify(
+    SSEResultState.Features,
+    [stored],
+    "local-storage-store",
+  );
+  requests[0]!.res.statusCode = 503;
+  requests[0]!.res.end();
+  await started;
+  await new Promise((r) => setTimeout(r, 30));
+  expect(client.providerStatus).toBe("READY");
+
+  await OpenFeature.setContext({ ...free }); // it does not wait, as the store's are this context's
+  expect(client.providerStatus).toBe("READY");
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("stored");
+  await answer(2, "from FeatureHub");
+  expect(requests[1]!.header).toBe(requests[0]!.header);
+  await vi.waitFor(() =>
+    expect(client.getStringValue("kwong_pastry", "none")).toBe("from FeatureHub"),
+  );
+
+  await OpenFeature.setContext({ ...free });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(requests.length).toBe(2); // it has answered
 });

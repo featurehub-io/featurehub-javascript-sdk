@@ -646,6 +646,21 @@ describe("RedisSessionStore", () => {
       });
     });
 
+    it("writes a feature as FeatureHub last sent it, though its version is the same", async () => {
+      const { store } = makeStore(redis, repo);
+      const init = store.init();
+      const locked = { ...ling, l: true };
+      const renamed = { ...orm, key: "ormkorn", version: 0 };
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      repo.notify(SSEResultState.Feature, locked, "streaming-service");
+      repo.notify(SSEResultState.Feature, renamed, "streaming-service"); // an older version
+      await flushAsync();
+      connected();
+      await init;
+      expect(stored()).toEqual([locked, orm]);
+      store.close();
+    });
+
     it("writes the full set once connected, with the updates and deletions since", async () => {
       const { store } = makeStore(redis, repo);
       const init = store.init();

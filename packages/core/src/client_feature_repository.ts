@@ -95,6 +95,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _onlySourceHasSentFullSet = false;
   // with updates held back by catch-and-release, the features there would be without it
   private _heldBack: Map<string, FeatureState> | undefined;
+  /** readiness is Ready because of features held back since a stopped connection was replaced: those in use are older */
+  private _readyOnceReleased = false;
   private _contextHeader: string | undefined;
   // counts the changes of context: after one to another and back, what the first asked for is still too late
   private _contextChanges = 0;
@@ -267,12 +269,14 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
                 replacements === this._replacements &&
                 this.setReadiness(this.readinessAfterFullSet())
               ) {
+                this._readyOnceReleased = this.readynessState === Readyness.Ready;
                 this.broadcastReadynessState(false);
               }
             } else {
               if (this._contextChanging) {
                 // for the previous context: releasing them would put its values back
                 this._heldBack = undefined;
+                this._readyOnceReleased = false;
               }
               // before it is applied, as a listener told of a change may change the context again
               const wasContextChanging = this._contextChanging;
@@ -461,17 +465,21 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     const heldBack = this._heldBack;
     const connectionFailed = this._connectionFailed;
     const environmentStale = this._environmentStale;
-    const wasFailed = this.readynessState === Readyness.Failed;
+    const before = this.readynessState;
+    const readyOnceReleased = this._readyOnceReleased;
+    // what it held back is dropped, and then what is in use is from before the one that had stopped
+    const waits = before === Readyness.Failed || (before === Readyness.Ready && readyOnceReleased);
 
     this._replacements++;
     this._heldBack = undefined;
+    this._readyOnceReleased = false;
     this._connectionFailed = false;
     this._environmentStale = false;
     // a store may have brought features since it failed
     const waiting = this.hasReceivedInitialState ? Readyness.Stale : Readyness.NotReady;
-    if (wasFailed) this.setReadiness(waiting);
+    if (waits) this.setReadiness(waiting);
     // not if the new one has reported something since
-    const stillWaiting = () => wasFailed && this.readynessState === waiting;
+    const stillWaiting = () => waits && this.readynessState === waiting;
 
     return {
       made: () => {
@@ -479,10 +487,13 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       },
       notMade: () => {
         this._replacements--;
-        this._heldBack ??= heldBack;
+        if (this._heldBack === undefined) {
+          this._heldBack = heldBack;
+          this._readyOnceReleased = readyOnceReleased;
+        }
         this._connectionFailed ||= connectionFailed;
         this._environmentStale ||= environmentStale;
-        if (stillWaiting()) this.setReadiness(Readyness.Failed);
+        if (stillWaiting()) this.setReadiness(before);
         // it brought features before it failed to be made, and nothing will bring them up to date
         else if (
           (this._connectionFailed || this._environmentStale) &&
@@ -673,6 +684,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     while (this._heldBack !== undefined) {
       const features = this._heldBack;
       this._heldBack = undefined;
+      this._readyOnceReleased = false;
       this._setFeatures(features);
     }
 

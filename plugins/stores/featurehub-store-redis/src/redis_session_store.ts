@@ -833,7 +833,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     if ((this._sent.get(feature.id)?.version ?? -1) <= (feature.version ?? -1)) {
       this._sent.set(feature.id, feature);
     }
-    if (this._known) this._known = this._mergeFeatures([feature], this._known, new Set());
+    // at the same version too, as a lock, strategy or key can change without a new one
+    if (this._known) {
+      this._known = this._asSent(this._mergeFeatures([feature], this._known, new Set()));
+    }
     this._unremoved = this._unremoved.filter((u) => !this._isSame(feature, u));
     void this._write("processUpdate", [feature], async () => {
       await this._attachLate();

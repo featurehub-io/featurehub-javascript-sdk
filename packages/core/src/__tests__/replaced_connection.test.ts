@@ -479,6 +479,35 @@ describe("requests to FeatureHub", () => {
         },
       );
 
+      it.each([true, false])(
+        "is itself replaced before its first features are released is Stale again (released: %s)",
+        async (released) => {
+          config.edgeServiceProvider(() => edge());
+          void config.newContext().build();
+          repository.notify(SSEResultState.Features, [pastry("held")], "omu");
+          repository.notify(SSEResultState.Failure, null, "omu");
+          repository.catchAndReleaseMode = true;
+          const readiness: Readyness[] = [];
+          config.addReadinessListener((r) => readiness.push(r));
+          const replace = () => {
+            config.closeEdge();
+            void config.newContext().build();
+          };
+          replace();
+          repository.notify(SSEResultState.Features, [pastry("new", 2)], "omu");
+          expect(config.readiness).toBe(Readyness.Ready);
+          if (released) await repository.release();
+
+          replace();
+          // what is held is from before the first one stopped, unless it was released
+          const expected = released ? Readyness.Ready : Readyness.Stale;
+          expect(config.readiness).toBe(expected);
+          expect(readiness.at(-1)).toBe(expected);
+          repository.notify(SSEResultState.Features, [pastry("newest", 3)], "omu");
+          expect(readiness.at(-1)).toBe(Readyness.Ready);
+        },
+      );
+
       it("is replaced by a listener told of its held back features is not Ready", () => {
         config.edgeServiceProvider(() => edge());
         void config.newContext().build();

@@ -188,6 +188,12 @@ export class FeatureHubWebProvider
       this.describeContext(cfg, newContext);
     } else if (signature !== this.activeSignature || signature !== this.heldSignature) {
       return this.reconcile(cfg, newContext, signature);
+    } else if (!this.sourceAnswered) {
+      // only a store has brought features for it, and they stay in use: if the request for FeatureHub's failed, nothing
+      // else may ask for them again. One still being made is not repeated
+      void this.describeContext(cfg, newContext)
+        .build()
+        .catch(() => {});
     }
 
     if (this.changesHeld.length > 0) {
