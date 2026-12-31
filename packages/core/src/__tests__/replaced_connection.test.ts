@@ -508,6 +508,81 @@ describe("requests to FeatureHub", () => {
         },
       );
 
+      it("stays Ready if a listener told of its held back features released them", () => {
+        config.edgeServiceProvider(() => edge());
+        void config.newContext().build();
+        repository.notify(SSEResultState.Features, [pastry("held")], "omu");
+        repository.notify(SSEResultState.Failure, null, "omu");
+        repository.catchAndReleaseMode = true;
+        const replace = () => {
+          config.closeEdge();
+          void config.newContext().build();
+        };
+        replace();
+        repository.addPostLoadNewFeatureStateAvailableListener(() => void repository.release());
+        repository.notify(SSEResultState.Features, [pastry("new", 2)], "omu");
+        expect(repository.feature("kwong_pastry").value).toBe("new");
+        replace();
+        expect(config.readiness).toBe(Readyness.Ready);
+      });
+
+      it("tells readiness listeners it is Stale, though a listener replaced it as it was made", () => {
+        let making: (() => void) | undefined;
+        config.edgeServiceProvider(() => {
+          const report = making;
+          making = undefined;
+          report?.();
+          return edge();
+        });
+        void config.newContext().build();
+        const readiness: Readyness[] = [];
+        config.addReadinessListener((r) => readiness.push(r));
+        repository.notify(SSEResultState.Failure, null, "omu");
+        repository.notify(SSEResultState.Features, [pastry("stored")], "redis-store");
+        config.closeEdge();
+        readiness.length = 0;
+        making = () => repository.notify(SSEResultState.Feature, pastry("new", 2), "omu");
+        let replaced = false;
+        repository.feature("kwong_pastry").addListener(() => {
+          if (replaced) return;
+          replaced = true;
+          config.closeEdge();
+          void config.newContext().build();
+        });
+        void config.newContext().build();
+        expect(replaced).toBe(true);
+        expect(config.readiness).toBe(Readyness.Stale);
+        expect(readiness).toEqual([Readyness.Stale]);
+      });
+
+      it("is used, with what it reported, if a listener made another and closed that one", () => {
+        let calls = 0;
+        const made: Array<ReturnType<typeof edge>> = [];
+        config.edgeServiceProvider(() => {
+          const service = edge();
+          if (++calls === 1) {
+            repository.notify(SSEResultState.Failure, null, "omu");
+            repository.notify(SSEResultState.Features, [pastry("new")], "omu");
+          }
+          made.push(service);
+          return service;
+        });
+        let replaced = false;
+        config.addConnectionEventListener(() => {
+          if (replaced) return;
+          replaced = true;
+          config.closeEdge();
+          void config.newContext().build();
+          config.closeEdge();
+        });
+        void config.newContext().build();
+        expect(made.length).toBe(2);
+        expect(made[1]!.close).not.toHaveBeenCalled();
+        expect(repository.feature("kwong_pastry").value).toBe("new");
+        expect(config.readiness).toBe(Readyness.Ready);
+        expect(repository.contextAnswered).toBe(true);
+      });
+
       it("is replaced by a listener told of its held back features is not Ready", () => {
         config.edgeServiceProvider(() => edge());
         void config.newContext().build();
@@ -737,6 +812,131 @@ describe("requests to FeatureHub", () => {
         expect(repository.feature("kwong_pastry").str).toBe("later"); // nothing more is ignored
       },
     );
+
+    // featurehub-protocol.yaml repository.update_rule_new_context.changed_by_a_listener
+    it.each(["a readiness listener", "a connection listener, as another is made,"])(
+      "are for the newest context if %s changes it while it is changing",
+      async (who) => {
+        config = new EdgeFeatureHubConfig(url, "default/ling");
+        const repository = config.repository() as InternalFeatureRepository;
+        const told: string[] = [];
+        let change: (() => void) | undefined;
+        const changeOnce = () => {
+          const now = change;
+          change = undefined;
+          now?.();
+        };
+        const makes = who !== "a readiness listener";
+        config.edgeServiceProvider(() => {
+          if (makes && change) repository.notify(SSEResultState.Failure, null, "omu");
+          return {
+            contextChange: (header: string) => {
+              told.push(header);
+              repository.notify(
+                SSEResultState.Features,
+                [pastry(header.slice(5, 9), told.length)],
+                "omu",
+              );
+              return Promise.resolve();
+            },
+            clientEvaluated: () => false,
+            requiresReplacementOnHeaderChange: () => false,
+            close: () => {},
+            poll: () => Promise.resolve(),
+          };
+        });
+        const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+        await context.build();
+        config.addReadinessListener((r) => {
+          if (!makes && r === Readyness.Stale) changeOnce();
+        });
+        config.addConnectionEventListener(changeOnce);
+        told.length = 0;
+        change = () => void context.attributeValue("plan", ["gold"]).build();
+        if (makes) config.closeEdge();
+        await config.newContext().attributeValue("plan", ["paid"]).build();
+        await wait(5);
+
+        expect(told).toEqual(["plan=gold,userkey=ling"]);
+        expect(repository.feature("kwong_pastry").value).toBe("gold");
+        await context.build();
+        expect(told.length).toBe(1);
+      },
+    );
+
+    it("are for the newest context for every raw update listener, if one of them changes it", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      const repository = config.repository() as InternalFeatureRepository;
+      config.edgeServiceProvider(() => ({
+        contextChange: () => Promise.resolve(),
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => {},
+        poll: () => Promise.resolve(),
+      }));
+      const context = config.newContext().userKey("ling");
+      const told: string[] = [];
+      const listener = (contextChanged: (header: string) => void) => ({
+        processUpdates: () => {},
+        processUpdate: () => {},
+        deleteFeature: () => {},
+        close: () => {},
+        configChanged: () => {},
+        connected: true,
+        contextChanged,
+      });
+      repository.registerRawUpdateFeatureListener(
+        listener((header) => {
+          if (header.startsWith("plan=paid")) {
+            void context.attributeValue("plan", ["gold"]).build();
+          }
+        }),
+      );
+      repository.registerRawUpdateFeatureListener(listener((header) => told.push(header)));
+      void context.attributeValue("plan", ["paid"]).build();
+      await wait(5);
+      expect(told).toEqual(["plan=gold,userkey=ling"]);
+    });
+
+    it("ignore what the same object reported for a context that has changed since", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      const repository = config.repository() as InternalFeatureRepository;
+      const told: string[] = [];
+      let made = 0;
+      const only = {
+        contextChange: (header: string) => {
+          told.push(header);
+          return Promise.resolve();
+        },
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => {},
+        poll: () => Promise.resolve(),
+      };
+      config.edgeServiceProvider(() => {
+        if (++made === 1) {
+          const free = repository.receiverForContext!("plan=free,userkey=ling");
+          free.notify(SSEResultState.Failure, null, "omu");
+          free.notify(SSEResultState.Features, [pastry("for free")], "omu");
+          void context.attributeValue("plan", ["paid"]).build();
+        }
+        return only;
+      });
+      const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+      let replaced = false;
+      config.addConnectionEventListener(() => {
+        if (replaced) return;
+        replaced = true;
+        config.closeEdge();
+        void config.newContext().build();
+      });
+      void context.build();
+      await wait(5);
+      expect(made).toBe(2);
+      expect(repository.contextAnswered).toBe(false);
+      expect(repository.feature("kwong_pastry").exists).toBe(false);
+      expect(told.at(-1)).toBe("plan=paid,userkey=ling");
+    });
 
     it("are still used if nothing replaces it", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");

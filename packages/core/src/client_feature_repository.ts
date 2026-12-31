@@ -313,7 +313,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
                 replacements === this._replacements &&
                 this.setReadiness(this.readinessAfterFullSet())
               ) {
-                this._readyOnceReleased = this.readynessState === Readyness.Ready;
+                // unless a listener told of them has released them
+                this._readyOnceReleased =
+                  this._heldBack !== undefined && this.readynessState === Readyness.Ready;
                 this.broadcastReadynessState(false);
               }
             } else {
@@ -505,8 +507,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   async contextChanged(header: string): Promise<void> {
     if (header !== this._contextHeader) this._contextChanges++;
     this._contextHeader = header;
+    const change = this._contextChanges;
     await Promise.all(
-      [...this._rawUpdateListeners.values()].map((listener) => this.tellContext(listener, header)),
+      [...this._rawUpdateListeners.values()].map((listener) =>
+        // one of them may change it again, and then those after it have been told of the newer one
+        change === this._contextChanges ? this.tellContext(listener, header) : undefined,
+      ),
     );
   }
 
@@ -531,10 +537,14 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     if (waits) this.setReadiness(waiting);
     // not if the new one has reported something since
     const stillWaiting = () => waits && this.readynessState === waiting;
+    const broadcasts = this._readinessBroadcasts;
 
     return {
       made: () => {
-        if (stillWaiting()) this.broadcastReadynessState(false);
+        // one that a listener has replaced it with may have told them
+        if (stillWaiting() && broadcasts === this._readinessBroadcasts) {
+          this.broadcastReadynessState(false);
+        }
       },
       notMade: () => {
         this._replacements--;
@@ -567,13 +577,16 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       get current() {
         return isCurrent();
       },
-      notify: (state, data, source) => {
-        if (isCurrent()) this.notify(state, data, source);
-        else fhLog.trace(`ignoring ${state} from ${source}, for an earlier context`);
-      },
-      markEnvironmentStale: () => {
-        if (isCurrent()) this.markEnvironmentStale();
-      },
+      // the context may change while a report waits to be taken: see makingConnection
+      notify: (state, data, source) =>
+        this.reported(source, () => {
+          if (isCurrent()) this.received(state, data, source);
+          else fhLog.trace(`ignoring ${state} from ${source}, for an earlier context`);
+        }),
+      markEnvironmentStale: () =>
+        this.reported("", () => {
+          if (isCurrent()) this.environmentIsStale();
+        }),
     };
   }
 

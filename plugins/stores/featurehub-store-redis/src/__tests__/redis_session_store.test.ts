@@ -1730,6 +1730,27 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
+    it("does not bring back a feature deleted since, which only a write that failed has seen", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      await store.init();
+      seedRedis(redis, [tofu]);
+      redis.watchFailTimes = 2;
+      repo.notify(SSEResultState.Features, [ling], "streaming-service");
+      await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0));
+      await flushAsync();
+
+      redis.store.clear();
+      redis.watchFailTimes = 2;
+      const deleted = { key: "tofu" } as FeatureState;
+      repo.notify(SSEResultState.DeleteFeature, deleted, "streaming-service");
+      await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0));
+      await flushAsync();
+      repo.notify(SSEResultState.Feature, orm, "streaming-service");
+      await vi.waitFor(() => expect(redis.store.size).toBe(2));
+      expect(stored()).toEqual([ling, orm]);
+      store.close();
+    });
+
     it("is not written once a write that failed has seen features there, which may have been deleted", async () => {
       const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
       await store.init();

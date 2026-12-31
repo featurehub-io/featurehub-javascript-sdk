@@ -275,6 +275,8 @@ export class ServerEvalFeatureContext extends BaseClientContext {
     | undefined;
   // counts the calls to build(), so that each waits for the newest one's features
   private _builds = 0;
+  // counts the changes of context, as a listener told of one can make another
+  private _changes = 0;
   // each ends the wait of a build()
   private readonly _waiting = new Set<() => void>();
   private readonly newFeatureStateHandler;
@@ -387,12 +389,16 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private async fetchFeatures(): Promise<void> {
     try {
       const newHeader = xFeatureHubHeader(this.attributes);
+      const attributes = this.attributes;
       let followed: Promise<void> | undefined;
 
       if (newHeader !== this._xHeader) {
         this._xHeader = newHeader;
         this._toldEdge = undefined;
+        const change = ++this._changes;
         this._repository.notReady();
+        // a listener told of it has changed the context again, and that change has been asked for
+        if (change !== this._changes) return;
 
         if (this._currentEdge != null && this._currentEdge.requiresReplacementOnHeaderChange()) {
           fhLog.trace(
@@ -409,6 +415,9 @@ export class ServerEvalFeatureContext extends BaseClientContext {
         this._currentEdge = this._edgeServiceSupplier();
       }
 
+      // so has a listener told of something as the connection was made
+      if (newHeader !== this._xHeader) return;
+
       const edge = this._currentEdge;
       // the same context again, and its features are here: there is nothing to ask for (featurehub-protocol.yaml
       // polling_transport.context_changed.same_context)
@@ -420,7 +429,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
         return;
 
       // asked at once, so that an answer for the previous context is not taken for this one's
-      await Promise.all([edge?.contextChange(newHeader, this.attributes), followed]);
+      await Promise.all([edge?.contextChange(newHeader, attributes), followed]);
       if (newHeader === this._xHeader) this._toldEdge = edge;
       // a stream is only open by now: its features are still to come
       await this._currentEdge?.awaitFeatures?.();

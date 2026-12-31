@@ -429,23 +429,25 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
         ? new NoopEdgeService()
         : edgeServSupplier(target, this, this._edgeType, this.pollInterval());
     } catch (e) {
+      making?.made(false);
       // what it was replacing has been replaced by another if a listener made one meanwhile
       if (this._edgeServices.length === 0) replacing?.notMade();
       throw e;
     } finally {
       this._making--;
       this._supersede = outer;
-      making?.made(es !== undefined && es === this._edgeServices[0]);
     }
 
     // it reported something as it was made, and a listener told of that has already replaced it
     const newer = this._edgeServices[0];
     if (newer !== undefined) {
+      making?.made(newer === es);
       if (newer !== es) {
         es.close();
         es.replaced?.();
       }
-      return newer;
+      replacing?.made();
+      return this._edgeServices[0] ?? newer;
     }
 
     this._initialized = true;
@@ -458,7 +460,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       // the application's provider can give the same one each time
       if (edge !== es) edge.replaced?.();
     });
-    // last, as it tells listeners, which may use the new one, or have replaced it too
+    // last, as these tell listeners, which may use the new one, or have replaced it too
+    making?.made(true);
     replacing?.made();
     return this._edgeServices[0] ?? es;
   }

@@ -846,9 +846,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   deleteFeature(feature: FeatureState, source: string): void {
     if (!this._follows(source)) return;
-    const seen = [...(this._known ?? []), ...(this._lastFeatures ?? [])].filter((f) =>
-      this._isSame(f, feature),
-    );
+    const seen = [this._known, this._lastFeatures, this._seen]
+      .flatMap((features) => features ?? [])
+      .filter((f) => this._isSame(f, feature));
     this._sent.forEach((f, id) => {
       if (this._isSame(f, feature)) this._sent.delete(id);
     });
