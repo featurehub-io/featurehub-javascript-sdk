@@ -26,7 +26,10 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
    */
   contextChanged?(header: string): Promise<void>;
 
-  /** FeatureHub, or another source that is not a store, has sent a full set for the current context */
+  /**
+   * The connection there is now has brought a full set for the current context: neither a store nor a connection it
+   * replaced counts
+   */
   readonly contextAnswered?: boolean;
 
   /**
@@ -36,6 +39,14 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
    * the current context's, which could bring back values from before the change.
    */
   receiverForContext?(header: string): ContextReceiver;
+
+  /**
+   * Called before any connection is made. A listener told of something it reports as it is being made can replace it at
+   * once: superseded() is called then, and what it reports from there on would undo the newer one's state, so it is
+   * ignored (featurehub-protocol.yaml repository.connection_events.superseded). made() is called when it has been made,
+   * or cannot be. If it is in use after all, being the same object as the newer one, what it reported counts.
+   */
+  makingConnection?(): { superseded(): void; made(inUse: boolean): void };
 
   /**
    * Called before a connection is made in place of a closed one, as it can report to the repository while it is being

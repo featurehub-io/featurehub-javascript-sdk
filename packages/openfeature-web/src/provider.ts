@@ -7,7 +7,11 @@ import type {
   ResolutionDetails,
 } from "@openfeature/web-sdk";
 import { ErrorCode, OpenFeatureEventEmitter, ProviderFatalError } from "@openfeature/web-sdk";
-import type { ClientContext, FeatureHubConfig } from "featurehub-javascript-client-sdk";
+import type {
+  ClientContext,
+  FeatureHubConfig,
+  InternalFeatureRepository,
+} from "featurehub-javascript-client-sdk";
 import { EdgeFeatureHubConfig, Readyness } from "featurehub-javascript-client-sdk";
 import {
   asStale,
@@ -188,9 +192,12 @@ export class FeatureHubWebProvider
       this.describeContext(cfg, newContext);
     } else if (signature !== this.activeSignature || signature !== this.heldSignature) {
       return this.reconcile(cfg, newContext, signature);
-    } else if (!this.sourceAnswered) {
-      // only a store has brought features for it, and they stay in use: if the request for FeatureHub's failed, nothing
-      // else may ask for them again. One still being made is not repeated
+    } else if (
+      !this.sourceAnswered ||
+      (cfg.repository() as InternalFeatureRepository).contextAnswered === false
+    ) {
+      // only a store, or a connection that has been replaced, has brought features for it, and they stay in use: if the
+      // request for FeatureHub's failed, nothing else may ask for them again. One still being made is not repeated
       void this.describeContext(cfg, newContext)
         .build()
         .catch(() => {});

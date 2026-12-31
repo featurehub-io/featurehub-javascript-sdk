@@ -104,6 +104,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _closedEdgeServices: Array<EdgeService> = [];
   /** how many connections are being made: a listener told of what one reports meanwhile can make another */
   private _making = 0;
+  /** tells the connections being made now that a newer one has taken their place */
+  private _supersede: (() => void) | undefined;
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -413,7 +415,13 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       this._closedEdgeServices.length > 0 || this._making > 0
         ? target.replacingConnection?.()
         : undefined;
-    let es: EdgeService;
+    let es: EdgeService | undefined;
+    const making = target.makingConnection?.();
+    const outer = this._supersede;
+    this._supersede = () => {
+      making?.superseded();
+      outer?.();
+    };
     this._making++;
     try {
       // read-only mode never connects, whatever the connection mode and its interval are
@@ -426,6 +434,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       throw e;
     } finally {
       this._making--;
+      this._supersede = outer;
+      making?.made(es !== undefined && es === this._edgeServices[0]);
     }
 
     // it reported something as it was made, and a listener told of that has already replaced it
@@ -443,6 +453,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     const closed = this._closedEdgeServices;
     this._closedEdgeServices = [];
     this._edgeServices.push(es);
+    this._supersede?.(); // those that were still being made when this one was
     closed.forEach((edge) => {
       // the application's provider can give the same one each time
       if (edge !== es) edge.replaced?.();

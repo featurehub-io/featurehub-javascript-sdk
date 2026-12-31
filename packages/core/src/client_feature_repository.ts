@@ -66,6 +66,9 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _environmentStale = false;
   // counts the connections that took another's place: what an earlier one was told is no longer true
   private _replacements = 0;
+  // the connections being made now: see makingConnection
+  private _makes: Array<{ depth: number; superseded: boolean; reports: Array<() => void> }> = [];
+  private _reportDepth = 0;
   private _readinessBroadcasts = 0;
   // indexed by key as that what the user cares about
   private features = new Map<string, FeatureStateBaseHolder>();
@@ -89,6 +92,8 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   private _connectionHasAnswered = false;
   // as above, for the context there is now: a store's copy of a feature may since be out of date
   private _sourceHasSentFullSet = false;
+  // as above, but from the connection there is now: one that has replaced another has yet to answer
+  private _contextAnswered = false;
   // FeatureHub has sent a full set, whatever the context
   private _featureHubHasSentFullSet = false;
   /** the store that is the only source has: see onlySource */
@@ -181,6 +186,44 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   public notify(state: SSEResultState, data: unknown, source: string) {
+    this.reported(source, () => this.received(state, data, source));
+  }
+
+  /** see makingConnection: what a listener does meanwhile is deeper than what the connection being made reports */
+  private reported(source: string, take: () => void): void {
+    const making = isStoreSource(source)
+      ? undefined
+      : this._makes.find((make) => make.depth === this._reportDepth);
+    if (making?.superseded) {
+      making.reports.push(take);
+      return;
+    }
+    this._reportDepth++;
+    try {
+      take();
+    } finally {
+      this._reportDepth--;
+    }
+  }
+
+  makingConnection(): { superseded(): void; made(inUse: boolean): void } {
+    const make = { depth: this._reportDepth, superseded: false, reports: [] as Array<() => void> };
+    this._makes.push(make);
+    return {
+      superseded: () => {
+        make.superseded = true;
+      },
+      made: (inUse) => {
+        this._makes = this._makes.filter((m) => m !== make);
+        if (inUse) make.reports.forEach((take) => this.reported("", take));
+        else if (make.reports.length > 0) {
+          fhLog.trace("ignoring what a connection reported, as it had been replaced already");
+        }
+      },
+    };
+  }
+
+  private received(state: SSEResultState, data: unknown, source: string) {
     fhLog.trace(`received ${state} from ${source} ${loggable(data)}`);
 
     if (state !== null && state !== undefined) {
@@ -258,6 +301,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
             if (!fromStore) {
               this._connectionHasAnswered = true;
               this._sourceHasSentFullSet = true;
+              this._contextAnswered = true;
               this._featureHubHasSentFullSet = true;
             }
             if (this.hasReceivedInitialState && catches && !this._contextChanging) {
@@ -447,6 +491,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   notReady(): void {
     this._contextChanging = true;
     this._sourceHasSentFullSet = false; // what is held is for the old one
+    this._contextAnswered = false;
 
     if (this.readynessState === Readyness.Ready && this.setReadiness(Readyness.Stale)) {
       this.broadcastReadynessState(false);
@@ -454,7 +499,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   get contextAnswered(): boolean {
-    return this._sourceHasSentFullSet && !this._contextChanging;
+    return this._contextAnswered && !this._contextChanging;
   }
 
   async contextChanged(header: string): Promise<void> {
@@ -471,10 +516,12 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     const environmentStale = this._environmentStale;
     const before = this.readynessState;
     const readyOnceReleased = this._readyOnceReleased;
+    const contextAnswered = this._contextAnswered;
     // what it held back is dropped, and then what is in use is from before the one that had stopped
     const waits = before === Readyness.Failed || (before === Readyness.Ready && readyOnceReleased);
 
     this._replacements++;
+    this._contextAnswered = false;
     this._heldBack = undefined;
     this._readyOnceReleased = false;
     this._connectionFailed = false;
@@ -491,6 +538,7 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
       },
       notMade: () => {
         this._replacements--;
+        this._contextAnswered ||= contextAnswered;
         if (this._heldBack === undefined) {
           this._heldBack = heldBack;
           this._readyOnceReleased = readyOnceReleased;
@@ -545,7 +593,11 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     return this._environmentStale;
   }
 
-  public markEnvironmentStale(): void {
+  markEnvironmentStale(): void {
+    this.reported("", () => this.environmentIsStale());
+  }
+
+  private environmentIsStale(): void {
     if (this._environmentStale) return;
 
     this._environmentStale = true;

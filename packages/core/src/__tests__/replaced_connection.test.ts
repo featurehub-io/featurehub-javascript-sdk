@@ -654,6 +654,90 @@ describe("requests to FeatureHub", () => {
       expect(told.length).toBe(5);
     });
 
+    it("asks again for the same context until the one that replaced another has answered", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      const repository = config.repository() as InternalFeatureRepository;
+      let told = 0;
+      config.edgeServiceProvider(() => ({
+        contextChange: () => {
+          told++;
+          return Promise.resolve(); // its features come later, if they do
+        },
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => {},
+        poll: () => Promise.resolve(),
+      }));
+      await config.newContext().userKey("ling").build();
+      repository.notify(SSEResultState.Features, [pastry("first")], "omu");
+      config.closeEdge();
+      await config.newContext().build();
+      expect(told).toBe(2);
+      await config.newContext().build();
+      expect(told).toBe(3);
+      repository.notify(SSEResultState.Features, [pastry("second", 2)], "omu");
+      await config.newContext().build();
+      expect(told).toBe(3);
+    });
+
+    // featurehub-protocol.yaml repository.connection_events.superseded
+    it.each([
+      ["a failure", false],
+      ["a stale environment", false],
+      ["features", false],
+      ["features", true],
+    ])(
+      "ignore %s it reports after a listener replaced it as it was being made (same object: %s)",
+      async (what, same) => {
+        config = new EdgeFeatureHubConfig(url, "default/ling");
+        const repository = config.repository() as InternalFeatureRepository;
+        const closed: number[] = [];
+        let made = 0;
+        const edge = (n: number) => ({
+          contextChange: () => Promise.resolve(),
+          clientEvaluated: () => false,
+          requiresReplacementOnHeaderChange: () => false,
+          close: () => closed.push(n),
+          poll: () => Promise.resolve(),
+        });
+        const only = edge(0);
+        config.edgeServiceProvider(() => {
+          const n = ++made;
+          if (n === 1) {
+            repository.notify(SSEResultState.Failure, null, "omu");
+            if (what === "a failure") repository.notify(SSEResultState.Failure, null, "omu");
+            if (what === "a stale environment") repository.markEnvironmentStale();
+            if (what === "features") {
+              repository.notify(SSEResultState.Features, [pastry("the older one", 9)], "omu");
+            }
+          } else {
+            repository.notify(SSEResultState.Features, [pastry("the newer one")], "omu");
+          }
+          return same ? only : edge(n);
+        });
+        let replaced = false;
+        config.addConnectionEventListener(() => {
+          if (replaced) return;
+          replaced = true;
+          config.closeEdge();
+          void config.newContext().build();
+        });
+        await config.newContext().userKey("ling").build();
+
+        expect(made).toBe(2);
+        expect(closed).toEqual(same ? [] : [1]);
+        expect(config.connectionFailed).toBe(false);
+        expect(config.environmentStale).toBe(false);
+        expect(config.readiness).toBe(Readyness.Ready);
+        expect(repository.feature("kwong_pastry").str).toBe(
+          same ? "the older one" : "the newer one",
+        );
+
+        repository.notify(SSEResultState.Features, [pastry("later", 10)], "omu");
+        expect(repository.feature("kwong_pastry").str).toBe("later"); // nothing more is ignored
+      },
+    );
+
     it("are still used if nothing replaces it", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
       config.restActive(60000);

@@ -249,3 +249,49 @@ it("is ready with a store's features if the application's own connection fails a
   await new Promise((r) => setTimeout(r, 30));
   expect(told).toBe(2); // it has answered
 });
+
+it.each([
+  ["still worked", false],
+  ["had stopped", true],
+])(
+  "asks again for a context given again, if the connection that replaced one that %s has not answered",
+  async (_how, stops) => {
+    const { port } = server.address() as AddressInfo;
+    let config!: EdgeFeatureHubConfig;
+    const provider = new FeatureHubWebProvider({
+      host: `http://127.0.0.1:${port}`,
+      apiKey: "default/ling",
+      configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+      pollIntervalMs: 0,
+    });
+    const free = { targetingKey: "ling", plan: "free" };
+    await OpenFeature.setContext(free);
+    const started = OpenFeature.setProviderAndWait(provider);
+    const client = OpenFeature.getClient();
+    await answer(1, "first");
+    await started;
+    if (stops) {
+      (config.repository() as InternalFeatureRepository).notify(
+        SSEResultState.Failure,
+        null,
+        "omu",
+      );
+    }
+
+    config.closeEdge();
+    const built = config.newContext().build();
+    await vi.waitFor(() => expect(requests.length).toBe(2));
+    requests[1]!.res.statusCode = 503;
+    requests[1]!.res.end();
+    await built;
+    expect(client.getStringValue("kwong_pastry", "none")).toBe("first");
+
+    await OpenFeature.setContext({ ...free });
+    await answer(3, "third");
+    await vi.waitFor(() => expect(client.getStringValue("kwong_pastry", "none")).toBe("third"));
+
+    await OpenFeature.setContext({ ...free });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(requests.length).toBe(3); // it has answered
+  },
+);
