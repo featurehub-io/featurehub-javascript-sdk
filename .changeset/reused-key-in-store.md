@@ -3,6 +3,7 @@
 "featurehub-javascript-client-sdk": patch
 "featurehub-javascript-node-sdk": patch
 "featurehub-openfeature-node-sdk": patch
+"featurehub-store-redis": patch
 ---
 
 Follows FeatureHub protocol 1.28.14:
@@ -12,3 +13,4 @@ Follows FeatureHub protocol 1.28.14:
 - An application's own connection is asked once for a context, not twice, if that context is built again while its request is in flight, or by a listener that is told of the change.
 - An application's own connection that brings all the features and then throws has answered: it is not asked again for the same context.
 - With a client-evaluated key and a polling interval of 0, calling `init()` again, or initialising the OpenFeature provider again, makes one more request if none has succeeded. Nothing could ask again if only a store had brought features.
+- The Redis store no longer writes the features of an application's own store to Redis. A source is a store if its name ends in `-store`; it knew only the names of the SDK's own stores.
