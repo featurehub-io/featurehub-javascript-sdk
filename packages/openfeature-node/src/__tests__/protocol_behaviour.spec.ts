@@ -837,6 +837,44 @@ describe("a resolution waiting for the features of the user's new plan", () => {
     },
   );
 
+  it("asks once more when initialised again, if only a store has brought features", async () => {
+    let requests = 0;
+    let status = 503;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      return status === 200
+        ? new Response(JSON.stringify([{ id: "e", features: [feature("kwong_pastry", "mango")] }]))
+        : new Response("", { status });
+    });
+    setTestPolling(true);
+    const stored = { ...feature("kwong_pastry", "stored"), version: 0 };
+    const provider = new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/client*key",
+      waitForReadyMs: 1000,
+      cacheTimeToLiveMs: 0,
+      configFactory: ({ host, apiKey }) => {
+        const config = new EdgeFeatureHubConfig(host!, apiKey!);
+        const repository = config.repository() as InternalFeatureRepository;
+        repository.notify(SSEResultState.Features, [stored], "chago-store");
+        return config;
+      },
+    });
+    const value = () => provider.resolveStringEvaluation("kwong_pastry", "none", free, console);
+    await provider.initialize(free);
+    await vi.waitFor(() => expect(requests).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await value()).value).toBe("stored");
+
+    status = 200;
+    await provider.initialize(free);
+    await vi.waitFor(async () => expect((await value()).value).toBe("mango"));
+    await provider.initialize(free);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(requests).toBe(2);
+    await provider.onClose();
+  });
+
   it("can wait without a time limit", async () => {
     const { provider, read } = await start({ cacheTimeToLiveMs: 600, waitForReadyMs: Infinity });
     const waiting = read(paid);

@@ -749,6 +749,12 @@ export class FeatureHubPollingClient implements EdgeService {
     });
   }
 
+  public pollAgain(): Promise<void> {
+    // with an interval of 0, passive polling's never does once it has polled
+    this._whenPollingCacheExpires = Date.now() - 100;
+    return this.poll();
+  }
+
   public get canStart() {
     return this._startable;
   }

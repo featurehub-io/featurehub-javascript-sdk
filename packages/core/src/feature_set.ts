@@ -73,9 +73,8 @@ export function updatedFeatures(
   update: Iterable<FeatureState>,
   origin: FeatureUpdateOrigin,
 ): Map<string, FeatureState> {
-  const incoming = onePerKey(update, origin.fromStore === true);
-
   if (origin.fullSet && (origin.replacesAll || !origin.fromStore)) {
+    const incoming = onePerKey(update, origin.fromStore === true);
     // it says which features there are, and under which keys: only the same feature can be out of date
     const next = new Map<string, FeatureState>();
     for (const [key, f] of incoming) {
@@ -100,7 +99,21 @@ export function updatedFeatures(
   // those the store has under the key they had before FeatureHub renamed them
   const keepKey = new Set<FeatureState>();
 
-  for (const [key, f] of incoming) {
+  // A store's copy from before a rename is set aside first: another feature may have the key by now, and only one is
+  // taken for each key
+  const current: FeatureState[] = [];
+  for (const f of update) {
+    const same = origin.fromStore && f.id ? byId.get(f.id) : undefined;
+    const behind = same && same.key !== f.key ? versionOf(same) - versionOf(f) : -1;
+    if (same && (behind > 0 || (behind === 0 && origin.sourceHasAnswered))) {
+      present.add(same);
+      if (origin.sourceHasAnswered) keepKey.add(same);
+    } else {
+      current.push(f);
+    }
+  }
+
+  for (const [key, f] of onePerKey(current, origin.fromStore === true)) {
     const there = held.get(key);
     const same =
       (there && !isAnother(there, f) ? there : undefined) ?? (f.id ? byId.get(f.id) : undefined);
@@ -109,14 +122,12 @@ export function updatedFeatures(
       present.add(same);
       if (versionOf(f) < versionOf(same)) continue;
 
-      const renamed = same.key !== key;
       if (
         origin.fromStore &&
         origin.sourceHasAnswered &&
         versionOf(f) === versionOf(same) &&
-        (renamed || same.type !== f.type)
+        same.type !== f.type
       ) {
-        if (renamed) keepKey.add(same);
         continue;
       }
     }

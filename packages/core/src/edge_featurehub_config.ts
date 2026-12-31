@@ -538,21 +538,31 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _firstRequestFailed = false;
 
   init(): FeatureHubConfig {
-    if (this._isClosed) return this;
-    if (!this._initialized) {
+    // with a client-evaluated key and an interval of 0, only this asks again (featurehub-protocol.yaml
+    // polling_transport.context_changed.initialised_again)
+    this.start(
+      this._firstRequestFailed &&
+        this.pollsOnce &&
+        this.clientEvaluated() &&
+        !this.repository().contextAnswered,
+    );
+    return this;
+  }
+
+  private start(askAgain = false): void {
+    if (this._isClosed) return;
+    if (!this._initialized || askAgain) {
+      this._firstRequestFailed = false;
       // ensure the repository exists
       this.repository();
 
       // ensure the edge service provider exists
-      this.getOrCreateEdgeService(this.edgeServiceProvider())
-        .poll()
-        .catch((e) => {
-          this._firstRequestFailed = true;
-          fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
-        });
+      const edge = this.getOrCreateEdgeService(this.edgeServiceProvider());
+      (askAgain && edge.pollAgain ? edge.pollAgain() : edge.poll()).catch((e) => {
+        this._firstRequestFailed = true;
+        fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
+      });
     }
-
-    return this;
   }
 
   get builtContext(): ContextRecord | undefined {
@@ -566,7 +576,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
-    this.init();
+    this.start();
 
     const deadline = Date.now() + timeoutMs;
 

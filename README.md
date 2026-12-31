@@ -951,6 +951,9 @@ durable location. On startup they replay the stored state into the repository im
 the first edge connection is established — so your application has a usable set of feature values
 from the moment it starts.
 
+If you write your own store, end the name of the source it gives the repository with `-store`, `my-cache-store` say.
+That is how the SDK tells a store's features, which may be out of date, from FeatureHub's own.
+
 ### [`featurehub-store-redis`](https://www.npmjs.com/package/featurehub-store-redis) — Redis (Node.js only)
 
 Persists feature state to Redis for multi-instance Node.js deployments. All instances share a

@@ -181,6 +181,96 @@ describe("a store's copy from before a rename", () => {
     }
   });
 
+  // id 1 was renamed from tofu to juad, and id 2 then made with the key tofu
+  it.each([
+    [1, 1],
+    [1, 5],
+    [2, 1],
+    [2, 5],
+  ])(
+    "does not take the key from the feature that has it now: held at %i, the other stored at %i",
+    async (version, other) => {
+      for (const reverse of [false, true]) {
+        for (const heldBack of [false, true]) {
+          const repo = new ClientFeatureRepository();
+          features(repo, EDGE, f("1", version, "juad"), f("2", 1, "tofu"));
+          repo.catchAndReleaseMode = heldBack;
+          const tofu = other === 1 ? "value-2" : "newer";
+          const stored = [f("1", 1, "tofu", "stored"), f("2", other, "tofu", tofu)];
+          features(repo, STORE, ...(reverse ? stored.reverse() : stored));
+          await repo.release();
+          expect(held(repo)).toEqual({ juad: "value-1", tofu });
+        }
+      }
+    },
+  );
+
+  it("keeps its key, though the store's copy is older and it has a newer one there", () => {
+    for (const reverse of [false, true]) {
+      const repo = new ClientFeatureRepository();
+      features(repo, EDGE, f("1", 2, "omu_co"));
+      const deleted = f("9", 5, "omu_co");
+      const stored = [f("1", 1, "omu", "stored"), deleted];
+      features(repo, STORE, ...(reverse ? stored.reverse() : stored));
+      expect(held(repo)).toEqual({ omu_co: "value-1" });
+    }
+  });
+
+  // id 1 was renamed from char_siu to tofu and changed since, and id 2 from tofu to juad, with no new version
+  it("is not taken in place of the feature that has the key now", () => {
+    for (const reverse of [false, true]) {
+      const repo = new ClientFeatureRepository();
+      features(repo, EDGE, f("1", 1, "tofu"), f("2", 1, "juad"));
+      const stored = [f("1", 2, "tofu", "newer"), f("2", 1, "tofu", "stored")];
+      features(repo, STORE, ...(reverse ? stored.reverse() : stored));
+      expect(held(repo)).toEqual({ tofu: "newer", juad: "value-2" });
+    }
+  });
+
+  it("changes nothing, wherever it has the features and in whatever order", () => {
+    const keys = ["ling", "orm", "tofu", "juad"];
+    const versions = [2, 1, 3];
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    // every key and version each feature can have in the store
+    const copies = versions.map((version, i) =>
+      keys.flatMap((key) =>
+        Array.from({ length: version }, (_, v) =>
+          f(`${i}`, v + 1, key, key === keys[i] && v + 1 === version ? `value-${i}` : "stored"),
+        ),
+      ),
+    );
+    const wrong: string[] = [];
+    let tried = 0;
+    for (const a of copies[0]!) {
+      for (const b of copies[1]!) {
+        for (const c of copies[2]!) {
+          for (const order of orders) {
+            tried++;
+            const repo = new ClientFeatureRepository();
+            features(repo, EDGE, ...versions.map((version, i) => f(`${i}`, version, keys[i]!)));
+            const stored = order.map((i) => [a, b, c][i]!);
+            features(repo, STORE, ...stored);
+            const now = JSON.stringify(held(repo));
+            if (now !== '{"ling":"value-0","orm":"value-1","tofu":"value-2"}') {
+              wrong.push(
+                `${stored.map((s) => `${s.id}@${s.key} v${s.version}`).join()} gave ${now}`,
+              );
+            }
+          }
+        }
+      }
+    }
+    expect(tried).toBe(8 * 4 * 12 * 6);
+    expect(wrong).toEqual([]);
+  });
+
   it("is what FeatureHub's first set renames", () => {
     const repo = new ClientFeatureRepository();
     features(repo, STORE, f("1", 1, "omu"));
