@@ -383,6 +383,119 @@ describe("requests to FeatureHub", () => {
       },
     );
 
+    describe("whose application's own replacement", () => {
+      let repository: InternalFeatureRepository;
+      const edge = (extra = {}) => ({
+        contextChange: () => Promise.resolve(),
+        clientEvaluated: () => true,
+        requiresReplacementOnHeaderChange: () => false,
+        close: vi.fn(),
+        poll: vi.fn(() => Promise.resolve()),
+        ...extra,
+      });
+      beforeEach(() => {
+        config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+        repository = config.repository() as InternalFeatureRepository;
+      });
+
+      it.each([true, false])(
+        "brings features and then cannot be made is still stopped (features first: %s)",
+        (featuresFirst) => {
+          config.edgeServiceProvider(() => edge());
+          void config.newContext().build();
+          if (featuresFirst) repository.notify(SSEResultState.Features, [pastry("held")], "omu");
+          repository.notify(SSEResultState.Failure, null, "omu");
+          const readiness: Readyness[] = [];
+          config.addReadinessListener((r) => readiness.push(r));
+          config.closeEdge();
+          config.edgeServiceProvider(() => {
+            repository.notify(SSEResultState.Features, [pastry("new", 2)], "omu");
+            throw new Error("chago");
+          });
+          expect(() => config.newContext()).toThrow("chago");
+          expect(config.connectionFailed).toBe(true);
+          expect(config.readiness).toBe(Readyness.Stale);
+          expect(readiness.at(-1)).toBe(Readyness.Stale);
+        },
+      );
+
+      it.each([true, false])(
+        "is replaced by a listener as it is made is not kept (the same one again: %s)",
+        (same) => {
+          const made: Array<ReturnType<typeof edge>> = [];
+          const only = edge();
+          let calls = 0;
+          config.edgeServiceProvider(() => {
+            const service = same ? only : edge();
+            if (++calls === 1) repository.notify(SSEResultState.Failure, null, "omu");
+            made.push(service);
+            return service;
+          });
+          let replaced = false;
+          config.addConnectionEventListener(() => {
+            if (replaced) return;
+            replaced = true;
+            config.closeEdge();
+            void config.newContext().build();
+          });
+          const context = config.newContext();
+          expect(made.length).toBe(2); // the listener's is finished first
+          expect(config.connectionFailed).toBe(false);
+          expect(made[0]!.close).not.toHaveBeenCalled();
+          if (!same) expect(made[1]!.close).toHaveBeenCalledOnce();
+          made.forEach((m) => m.poll.mockClear());
+          config.edgePollFromUsage();
+          expect(made[0]!.poll.mock.calls.length).toBe(1);
+          if (!same) expect(made[1]!.poll).not.toHaveBeenCalled();
+          expect(context).toBeDefined();
+        },
+      );
+
+      it.each([true, false])(
+        "comes after a store has brought features, so it is Stale (it can be made: %s)",
+        (canBeMade) => {
+          config.edgeServiceProvider(() => edge());
+          void config.newContext().build();
+          const readiness: Readyness[] = [];
+          config.addReadinessListener((r) => readiness.push(r));
+          repository.notify(SSEResultState.Failure, null, "omu");
+          repository.notify(SSEResultState.Features, [pastry("stored")], "redis-store");
+          expect(config.readiness).toBe(Readyness.Failed);
+          config.closeEdge();
+          if (!canBeMade) {
+            config.edgeServiceProvider(() => {
+              throw new Error("chago");
+            });
+            expect(() => config.newContext()).toThrow("chago");
+            expect(config.readiness).toBe(Readyness.Failed);
+            return;
+          }
+          void config.newContext().build();
+          expect(config.readiness).toBe(Readyness.Stale);
+          expect(readiness.at(-1)).toBe(Readyness.Stale);
+          expect(repository.feature("kwong_pastry").value).toBe("stored");
+          repository.notify(SSEResultState.Features, [pastry("new", 2)], "omu");
+          expect(readiness.at(-1)).toBe(Readyness.Ready);
+        },
+      );
+
+      it("is replaced by a listener told of its held back features is not Ready", () => {
+        config.edgeServiceProvider(() => edge());
+        void config.newContext().build();
+        repository.notify(SSEResultState.Features, [pastry("held")], "omu");
+        repository.notify(SSEResultState.Failure, null, "omu");
+        repository.catchAndReleaseMode = true;
+        const replace = () => {
+          config.closeEdge();
+          void config.newContext().build();
+        };
+        replace();
+        repository.addPostLoadNewFeatureStateAvailableListener(replace);
+        repository.notify(SSEResultState.Features, [pastry("new", 2)], "omu");
+        expect(config.readiness).toBe(Readyness.Stale);
+      });
+    });
+
     it("leave everything as it was if the new one cannot be made", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
       config.restPassive(0);

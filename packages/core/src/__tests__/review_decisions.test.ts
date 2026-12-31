@@ -233,6 +233,22 @@ describe("what is logged", () => {
     expect(fetched).not.toHaveBeenCalled();
   });
 
+  it.each(["", "/", "//", "///", "\\", "\\\\", "/\\", "\\/", "//\\/"])(
+    "makes no request to one after http: and %j",
+    async (slashes) => {
+      const fetched = vi.fn(() => Promise.resolve(new Response("[]")));
+      await fetchUrl(fetched as typeof fetch, `http:${slashes}omu%41/edge`, {});
+      expect(fetched).not.toHaveBeenCalled();
+      await fetchUrl(fetched as typeof fetch, `http:${slashes}omu.co/%41`, {});
+      expect(fetched).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("makes a request to a URL that has a % and no host name", async () => {
+    const result = await fetchUrl(fetch, "data:,%5B%5D", {});
+    expect("response" in result && (await result.response.json())).toEqual([]);
+  });
+
   // a browser takes them as being on the page's own host
   it("makes requests to a relative URL", async () => {
     const urls: string[] = [];

@@ -201,13 +201,15 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** FeatureHub has sent a full set for the context: a store's features may be out of date from then on */
   private sourceAnswered = false;
 
-  private started = false;
+  protected started = false;
   /** the connection there is has stopped for good (connection failed, or environment stale); another may replace it */
   protected get stopped(): boolean {
     return this.config?.connectionFailed === true || this.config?.environmentStale === true;
   }
 
   private staleEmitted = false;
+  /** it has said that its rejected connection was replaced, and not yet that it is READY */
+  private recovering = false;
   private lastReadiness: Readyness = Readyness.NotReady;
   /** key → the feature last seen, so polls that change nothing stay silent. */
   private seenFeatures = new Map<string, FeatureState>();
@@ -631,6 +633,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.ready = false;
     this.started = false;
     this.staleEmitted = false;
+    this.recovering = false;
     this.lastReadiness = Readyness.NotReady;
     this.seenFeatures.clear();
     this.seenSignature = undefined;
@@ -674,15 +677,20 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     }
   }
 
-  /** Asynchronous resolution helper (node providers). */
+  /**
+   * Asynchronous resolution helper (node providers).
+   *
+   * @param beforeFeatures - the flag can be taken though no features have come yet, as it waits for them
+   */
   protected async resolveAsync(
     flagKey: string,
     kind: FeatureKind,
     defaultValue: unknown,
     logger: Logger | undefined,
     take: () => FeatureEvaluation | Promise<FeatureEvaluation>,
+    beforeFeatures = false,
   ): Promise<ResolutionDetails<unknown>> {
-    if (!this.ready || !this.config) {
+    if ((!this.ready && !beforeFeatures) || !this.config) {
       this.refreshUntilReady();
       return notReadyResolution(defaultValue);
     }
@@ -726,15 +734,21 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         this.heldSignature = this.activeSignature;
         // a recovery from no features; not the end of a context change (Stale -> Ready), which kept resolving
         // or from a connection that had stopped for good, now that another has brought features
-        if (this.started && (!wasReady || this.staleEmitted) && !this.contextInvalid) {
+        if (
+          this.started &&
+          (!wasReady || this.staleEmitted || this.recovering) &&
+          !this.contextInvalid
+        ) {
           this.eventSink.emit(PROVIDER_READY, { message: "FeatureHub repository is ready" });
         }
         this.staleEmitted = false;
+        this.recovering = false;
         break;
       case Readyness.Stale:
         // the features are still held and resolved: a context change in progress (no event), or a connection
         // that stopped for good (STALE, from its own event)
         this.ready = wasReady || this.started;
+        if (wasRejected) this.reportReplaced(); // a store has brought features
         break;
       case Readyness.Failed:
         this.ready = false;
@@ -748,15 +762,21 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       default:
         // NotReady: the features were cleared, or a new connection has replaced a rejected one
         this.ready = false;
-        if (this.started && wasRejected) {
-          // no longer fatal: OpenFeature gives a fatal provider no reads, and with passive polling only a read asks
-          // FeatureHub again if the new connection's first request fails
-          this.eventSink.emit(PROVIDER_ERROR, {
-            message: "The connection FeatureHub rejected has been replaced: waiting for features",
-            errorCode: ErrorCode.GENERAL,
-          });
-        }
+        if (wasRejected) this.reportReplaced();
     }
+  }
+
+  /**
+   * No longer fatal: OpenFeature gives a fatal provider no reads, and with passive polling only a read asks FeatureHub
+   * again if the new connection's first request fails.
+   */
+  private reportReplaced(): void {
+    if (!this.started) return;
+    this.recovering = true;
+    this.eventSink.emit(PROVIDER_ERROR, {
+      message: "The connection FeatureHub rejected has been replaced: waiting for features",
+      errorCode: ErrorCode.GENERAL,
+    });
   }
 
   private onConnectionStopped(): void {

@@ -259,9 +259,14 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
               this._featureHubHasSentFullSet = true;
             }
             if (this.hasReceivedInitialState && catches && !this._contextChanging) {
+              const replacements = this._replacements;
               this._holdBack(features, origin);
-              // the first since a connection that had stopped for good was replaced
-              if (this.setReadiness(this.readinessAfterFullSet())) {
+              // the first since a connection that had stopped for good was replaced. A listener told of them may have
+              // replaced this one too, and then they were dropped
+              if (
+                replacements === this._replacements &&
+                this.setReadiness(this.readinessAfterFullSet())
+              ) {
                 this.broadcastReadynessState(false);
               }
             } else {
@@ -462,20 +467,30 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     this._heldBack = undefined;
     this._connectionFailed = false;
     this._environmentStale = false;
-    if (wasFailed) this.setReadiness(Readyness.NotReady);
+    // a store may have brought features since it failed
+    const waiting = this.hasReceivedInitialState ? Readyness.Stale : Readyness.NotReady;
+    if (wasFailed) this.setReadiness(waiting);
     // not if the new one has reported something since
-    const stillNotReady = () => wasFailed && this.readynessState === Readyness.NotReady;
+    const stillWaiting = () => wasFailed && this.readynessState === waiting;
 
     return {
       made: () => {
-        if (stillNotReady()) this.broadcastReadynessState(false);
+        if (stillWaiting()) this.broadcastReadynessState(false);
       },
       notMade: () => {
         this._replacements--;
         this._heldBack ??= heldBack;
         this._connectionFailed ||= connectionFailed;
         this._environmentStale ||= environmentStale;
-        if (stillNotReady()) this.setReadiness(Readyness.Failed);
+        if (stillWaiting()) this.setReadiness(Readyness.Failed);
+        // it brought features before it failed to be made, and nothing will bring them up to date
+        else if (
+          (this._connectionFailed || this._environmentStale) &&
+          this.readynessState === Readyness.Ready &&
+          this.setReadiness(Readyness.Stale)
+        ) {
+          this.broadcastReadynessState(false);
+        }
       },
     };
   }

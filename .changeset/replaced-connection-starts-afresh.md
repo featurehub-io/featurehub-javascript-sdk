@@ -16,3 +16,7 @@ Follows FeatureHub protocol 1.28.8:
 - An application's own edge service provider can return the same edge service each time. If that had a `replaced()`, it was told that it had been replaced by itself, so it could stop bringing features.
 - An OpenFeature provider whose connection was rejected before it had any features is no longer fatal once that connection is replaced: it reports an ordinary error until the features arrive. With passive polling it stayed fatal for good if the new connection's first request failed.
 - If a readiness listener replaces the connection again as it is told of the first replacement, the user's context uses the newest one.
+- If a store has brought features since the connection was rejected, readiness is `Stale` once that connection is replaced, not `NotReady`, and an OpenFeature provider gives those features.
+- A connection that a listener replaces while it is still being made is closed. It was left open beside the newer one.
+- A connection that brings features and then can't be made leaves readiness `Stale`, not `Ready`.
+- A `data:` URL can have a `%` in it.

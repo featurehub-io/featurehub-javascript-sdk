@@ -33,7 +33,8 @@ function refuseEscapedHost(url: string): void {
 /** new URL, which also refuses a host name with a % in it */
 export function parseUrl(url: string): URL {
   const parsed = new URL(url);
-  refuseEscapedHost(url);
+  // a data: URL, say, has no host name, and can have a % anywhere
+  if (parsed.hostname) refuseEscapedHost(url);
   return parsed;
 }
 

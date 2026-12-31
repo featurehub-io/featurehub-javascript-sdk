@@ -124,8 +124,11 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    * then every operation tries that write first.
    */
   private _firstWriteDone = false;
-  /** features have been seen in Redis, if only by a write that then failed */
-  private _seenFilled = false;
+  /**
+   * The features last seen in Redis, if only by a write that then failed. Those another process has added are not what
+   * a full set's missing features are judged against, which is _lastFeatures
+   */
+  private _seen: FeatureState[] | undefined;
   /** Redis had no features when it was first read, so any there since are another process's, and are not removed */
   private _foundEmpty = false;
   private _active = false;
@@ -232,7 +235,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
 
   private async _readFeaturesFromRedis(): Promise<FeatureState[] | null> {
     const features = this._parseFeatures(await this._client.get(this._featuresKey()));
-    if (features) this._seenFilled = true;
+    if (features) this._seen = features;
     return features;
   }
 
@@ -348,12 +351,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    * removed, with FeatureHub's updates that could not be written. Before anything was read, what FeatureHub has sent.
    */
   private _whatRedisHad(): FeatureState[] | undefined {
-    return this._lastFeatures
-      ? this._mergeFeatures(
-          this._unwritten,
-          this._asSent(this._withoutUnremoved(this._lastFeatures)),
-          new Set(),
-        )
+    const had = this._lastFeatures ?? this._seen;
+    return had
+      ? this._mergeFeatures(this._unwritten, this._asSent(this._withoutUnremoved(had)), new Set())
       : this._known;
   }
 
@@ -457,7 +457,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    */
   private async _fillIfNeverFilled(): Promise<void> {
     this._foundEmpty = true;
-    if (this._lastFeatures || this._seenFilled) return;
+    if (this._lastFeatures || this._seen) return;
     // there was nothing to write when it was first read, so a set that comes later removes only what it was seen to
     if (!this._known) this._firstWriteDone = true;
     // an update that is waiting writes the whole set. If another process stores one first, this is merged with it
@@ -587,7 +587,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   private async _handleDeleteFeature(feature: FeatureState): Promise<void> {
     await this._attachLate();
     const stored = await this._readFeaturesFromRedis();
-    const removed = (stored ?? this._lastFeatures ?? []).filter((f) => this._isSame(f, feature));
+    const removed = (stored ?? this._lastFeatures ?? this._seen ?? []).filter((f) =>
+      this._isSame(f, feature),
+    );
     // if Redis has lost them all, the rest are written. In a cluster an attempt can have removed it and failed before
     // the sha, which is then put right
     if (removed.length > 0 || stored === null || this._isCluster) {

@@ -102,6 +102,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _edgeServices: Array<EdgeService> = [];
   // closed, and to be told once there is another in their place
   private _closedEdgeServices: Array<EdgeService> = [];
+  /** how many connections are being made: a listener told of what one reports meanwhile can make another */
+  private _making = 0;
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -408,16 +410,32 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
     const target = repository ?? this.repository();
     const replacing =
-      this._closedEdgeServices.length > 0 ? target.replacingConnection?.() : undefined;
+      this._closedEdgeServices.length > 0 || this._making > 0
+        ? target.replacingConnection?.()
+        : undefined;
     let es: EdgeService;
+    this._making++;
     try {
       // read-only mode never connects, whatever the connection mode and its interval are
       es = this._readOnly
         ? new NoopEdgeService()
         : edgeServSupplier(target, this, this._edgeType, this.pollInterval());
     } catch (e) {
-      replacing?.notMade();
+      // what it was replacing has been replaced by another if a listener made one meanwhile
+      if (this._edgeServices.length === 0) replacing?.notMade();
       throw e;
+    } finally {
+      this._making--;
+    }
+
+    // it reported something as it was made, and a listener told of that has already replaced it
+    const newer = this._edgeServices[0];
+    if (newer !== undefined) {
+      if (newer !== es) {
+        es.close();
+        es.replaced?.();
+      }
+      return newer;
     }
 
     this._initialized = true;

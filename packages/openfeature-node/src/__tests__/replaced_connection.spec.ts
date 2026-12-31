@@ -1,11 +1,13 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { OpenFeature } from "@openfeature/server-sdk";
+import { OpenFeature, ProviderEvents } from "@openfeature/server-sdk";
 import {
   EdgeFeatureHubConfig,
   FeatureValueType,
+  type InternalFeatureRepository,
   setTestPolling,
+  SSEResultState,
 } from "featurehub-javascript-node-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -189,4 +191,87 @@ it("is READY again when catch-and-release was on as its own was rejected", async
   expect(await client.getStringValue("kwong_pastry", "none")).toBe("first");
   await config.repository().release();
   expect(await client.getStringValue("kwong_pastry", "none")).toBe("third");
+});
+
+it.each(["passive", "active"])(
+  "asks for a changed plan though no features have come yet, with %s polling",
+  async (mode) => {
+    const { port } = server.address() as AddressInfo;
+    const provider = new FeatureHubProvider({
+      host: `http://127.0.0.1:${port}`,
+      apiKey: "default/ling",
+      waitForReadyMs: 500,
+      configFactory: (o) => {
+        const config = new EdgeFeatureHubConfig(o.host, o.apiKey);
+        return mode === "passive" ? config.restPassive(60000) : config.restActive(60000);
+      },
+    });
+    const free = { targetingKey: "ling", plan: "free" };
+    const paid = { targetingKey: "ling", plan: "paid" };
+    OpenFeature.setContext(free);
+    const started = OpenFeature.setProviderAndWait(provider).catch(() => {});
+    await vi.waitFor(() => expect(requests.length).toBe(1));
+    requests[0]!.res.statusCode = 503;
+    requests[0]!.res.end();
+    await started;
+    const client = OpenFeature.getClient();
+    expect(client.providerStatus).toBe("ERROR");
+    // for the plan that has been asked for: it does not wait for each flag while FeatureHub is down
+    const at = Date.now();
+    expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("none");
+    expect(Date.now() - at).toBeLessThan(300);
+
+    const reads = [1, 2].map(() => client.getStringValue("kwong_pastry", "none", paid));
+    await answer(2, "paid");
+    expect(await Promise.all(reads)).toEqual(["paid", "paid"]);
+    expect(requests.map((r) => r.header)).toEqual([
+      "plan=free,userkey=ling",
+      "plan=paid,userkey=ling",
+    ]);
+    expect(client.providerStatus).toBe("READY");
+  },
+);
+
+it("gives a store's features once its rejected connection is replaced, and is READY with FeatureHub's", async () => {
+  setTestPolling(true);
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling*kwong",
+    waitForReadyMs: 200,
+    configFactory: (o) =>
+      (config = new EdgeFeatureHubConfig(o.host, o.apiKey).restPassive(1) as any),
+  });
+  const client = OpenFeature.getClient();
+  const errors: unknown[] = [];
+  client.addHandler(ProviderEvents.Error, (e) => void errors.push(e?.["errorCode"]));
+  const started = OpenFeature.setProviderAndWait(provider).catch(() => {});
+  await vi.waitFor(() => expect(requests.length).toBe(1));
+  requests[0]!.res.statusCode = 503;
+  requests[0]!.res.end();
+  await started;
+  await vi.waitFor(() => {
+    void client.getStringValue("kwong_pastry", "none"); // asks again
+    expect(requests.length).toBe(2);
+  });
+  requests[1]!.res.statusCode = 403;
+  requests[1]!.res.end();
+  await vi.waitFor(() => expect(client.providerStatus).toBe("FATAL"));
+  const stored = { id: "1", key: "kwong_pastry", version: 1, type: "STRING", value: "stored" };
+  (config.repository() as InternalFeatureRepository).notify(
+    SSEResultState.Features,
+    [stored],
+    "redis-store",
+  );
+
+  config.closeEdge();
+  config.restPassive(60000);
+  void config.newContext().build();
+  await vi.waitFor(() => expect(client.providerStatus).toBe("ERROR"));
+  expect(errors.at(-1)).toBe("GENERAL");
+  expect(await client.getStringValue("kwong_pastry", "none")).toBe("stored");
+  await answer(3, "new");
+  await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+  expect(await client.getStringValue("kwong_pastry", "none")).toBe("new");
 });

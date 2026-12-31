@@ -894,12 +894,13 @@ describe("a server-evaluated key is for one user", () => {
   });
 
   it("takes the user of a resolution that fails, as its features have not come", async () => {
-    const t = setup({ ...answers, "": { features: [], after: new Promise(() => {}) } }, 50);
+    const never = { features: [], after: new Promise<void>(() => {}) };
+    const t = setup({ ...answers, "": never, "plan=free": never }, 50);
     await expect(t.start()).rejects.toThrow("did not become ready");
     const read = (user?: string) =>
       t.client.getStringDetails("kwong_pastry", "tofu", plan("free", user));
     expect(await read()).toMatchObject({ errorCode: ErrorCode.PROVIDER_NOT_READY });
-    t.repo().notify(SSEResultState.Features, [feature("kwong_pastry", "for nobody yet")], "test");
+    t.repo().notify(SSEResultState.Features, [feature("kwong_pastry", "for anonymous")], "test");
     expect(await read("ling")).toMatchObject({ errorCode: ErrorCode.INVALID_CONTEXT });
     expect(await read()).toMatchObject({ value: "for anonymous" });
   });

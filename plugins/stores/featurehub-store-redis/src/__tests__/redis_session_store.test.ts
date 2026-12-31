@@ -1680,6 +1680,41 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
+    it("is retried if it came while the store was connecting, though the store was filled and emptied since", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
+      vi.spyOn(redis, "watch").mockImplementationOnce(async () => {
+        seedRedis(redis, [tofu]);
+      });
+      redis.watchFailTimes = 1;
+      const init = store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await init;
+      expect(redis.watchFailTimes).toBe(0); // it was given up
+      expect(stored()).toEqual([tofu]);
+      redis.store.clear();
+      await refresh();
+      expect(stored()).toEqual(expect.arrayContaining([ling, orm]));
+      store.close();
+    });
+
+    it("does not bring back an older version than a write that failed has seen there", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      await store.init();
+      const newer = { ...ling, version: 2 };
+      seedRedis(redis, [newer]);
+      redis.watchFailTimes = 2;
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0));
+      await flushAsync();
+      expect(stored()).toEqual([newer]); // it was given up
+
+      redis.store.clear();
+      repo.notify(SSEResultState.Feature, tofu, "streaming-service");
+      await vi.waitFor(() => expect(redis.store.size).toBe(2));
+      expect(stored()).toEqual([newer, orm, tofu]);
+      store.close();
+    });
+
     it("is not written once a write that failed has seen features there, which may have been deleted", async () => {
       const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
       await store.init();
