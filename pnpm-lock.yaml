@@ -1084,6 +1084,19 @@ importers:
         specifier: catalog:vitest
         version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.18.10)(@vitest/coverage-istanbul@4.1.12)(jsdom@27.1.0)(vite@7.3.8(@types/node@22.18.10)(jiti@2.7.0)(yaml@2.9.0))
 
+  state-service:
+    dependencies:
+      featurehub-javascript-node-sdk:
+        specifier: workspace:*
+        version: link:../packages/node
+      featurehub-store-redis:
+        specifier: workspace:*
+        version: link:../plugins/stores/featurehub-store-redis
+    devDependencies:
+      rimraf:
+        specifier: catalog:rimraf
+        version: 6.1.3
+
 packages:
 
   '@acemir/cssom@0.9.19':

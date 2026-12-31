@@ -4,6 +4,7 @@ packages:
   - "plugins/usage/*"
   - "plugins/stores/*"
   - "plugins/interceptors/*"
+  - "state-service"
 allowBuilds:
   "@parcel/watcher": false
   "@swc/core": false
