@@ -26,6 +26,9 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
    */
   contextChanged?(header: string): Promise<void>;
 
+  /** FeatureHub, or another source that is not a store, has sent a full set for the current context */
+  readonly contextAnswered?: boolean;
+
   /**
    * For your own edge service, when it is sent the context (a server-evaluated key): take one receiver for each
    * request or connection as you start it, with the header contextChange was given, and notify through it. An answer

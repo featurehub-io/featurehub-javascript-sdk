@@ -453,6 +453,10 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     }
   }
 
+  get contextAnswered(): boolean {
+    return this._sourceHasSentFullSet && !this._contextChanging;
+  }
+
   async contextChanged(header: string): Promise<void> {
     if (header !== this._contextHeader) this._contextChanges++;
     this._contextHeader = header;

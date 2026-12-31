@@ -616,6 +616,44 @@ describe("requests to FeatureHub", () => {
       expect(repository.feature("kwong_pastry").value).toBe("paid");
     });
 
+    it("tells an application's own connection the same context again only until it has answered", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      const repository = config.repository() as InternalFeatureRepository;
+      const told: string[] = [];
+      const edge = () => ({
+        contextChange: (header: string) => {
+          told.push(header);
+          return told.length === 1 ? Promise.reject(new Error("chago")) : Promise.resolve();
+        },
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => {},
+        poll: () => Promise.resolve(),
+      });
+      config.edgeServiceProvider(edge);
+      const free = "plan=free,userkey=ling";
+      const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+      await context.build();
+      repository.notify(SSEResultState.Features, [pastry("stored")], "local-storage-store");
+      expect(config.readiness).toBe(Readyness.Ready);
+      await context.build();
+      expect(told).toEqual([free, free]); // a store's features are not its answer
+
+      repository.notify(SSEResultState.Features, [pastry("free", 2)], "omu");
+      await context.build();
+      expect(told.length).toBe(2);
+
+      await context.attributeValue("plan", ["paid"]).build();
+      expect(told.length).toBe(3);
+      await context.build(); // it has not answered for this one
+      expect(told.length).toBe(4);
+      repository.notify(SSEResultState.Features, [pastry("paid", 3)], "omu");
+
+      config.closeEdge();
+      await config.newContext().build(); // another one is told
+      expect(told.length).toBe(5);
+    });
+
     it("are still used if nothing replaces it", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
       config.restActive(60000);

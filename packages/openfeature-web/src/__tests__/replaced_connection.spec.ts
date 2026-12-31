@@ -186,3 +186,66 @@ it("asks again for a context given again, if only a store has brought features f
   await new Promise((r) => setTimeout(r, 30));
   expect(requests.length).toBe(2); // it has answered
 });
+
+// featurehub-protocol.yaml providers.initialisation.store_has_features
+it("is ready with a store's features if the application's own connection fails as it starts", async () => {
+  const pastry = (version: number, value: string) => [
+    { id: "1", key: "kwong_pastry", version, type: "STRING", value },
+  ];
+  let repository!: InternalFeatureRepository;
+  let broken = true;
+  let told = 0;
+  const provider = new FeatureHubWebProvider({
+    host: "http://omu.example.com",
+    apiKey: "default/ling",
+    waitForReadyMs: 500,
+    configFactory: (o) => {
+      const config = new EdgeFeatureHubConfig(o.host, o.apiKey);
+      repository = config.repository() as InternalFeatureRepository;
+      // a store loads the features of a context once it is told of it
+      repository.registerRawUpdateFeatureListener({
+        connected: true,
+        contextChanged: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          repository.notify(SSEResultState.Features, pastry(1, "stored"), "local-session-store");
+        },
+        processUpdate: () => {},
+        processUpdates: () => {},
+        deleteFeature: () => {},
+        configChanged: () => {},
+        close: () => {},
+      });
+      config.edgeServiceProvider(() => ({
+        contextChange: async () => {
+          told++;
+          if (broken) throw new Error("chago");
+          repository.notify(SSEResultState.Features, pastry(2, "from FeatureHub"), "omu");
+        },
+        clientEvaluated: () => false,
+        requiresReplacementOnHeaderChange: () => false,
+        close: () => {},
+        poll: async () => {},
+      }));
+      return config;
+    },
+  });
+  const free = { targetingKey: "ling", plan: "free" };
+  await OpenFeature.setContext(free);
+  await OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  expect(client.providerStatus).toBe("READY");
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("stored");
+  expect(told).toBe(1);
+
+  broken = false;
+  await OpenFeature.setContext({ ...free });
+  await vi.waitFor(() =>
+    expect(client.getStringValue("kwong_pastry", "none")).toBe("from FeatureHub"),
+  );
+  expect(told).toBe(2);
+  expect(client.providerStatus).toBe("READY");
+
+  await OpenFeature.setContext({ ...free });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(told).toBe(2); // it has answered
+});

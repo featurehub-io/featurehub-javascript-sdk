@@ -267,6 +267,8 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _xHeader: string | undefined;
   private _clientCount = 0;
   private _configClosed = false;
+  /** the connection that has taken the context as it is now, without failing */
+  private _toldEdge: EdgeService | undefined;
   // the one user it is for, and the context last built, which a refused change goes back to
   private _built:
     | { user: string | undefined; attributes: Map<string, ContextAttribute> }
@@ -317,6 +319,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   /** its connection was closed, and the next build() makes another, or uses the one that has been made since */
   connectionClosed(): void {
     this._currentEdge = undefined;
+    this._toldEdge = undefined;
   }
 
   private stopWaiting(): void {
@@ -388,6 +391,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
 
       if (newHeader !== this._xHeader) {
         this._xHeader = newHeader;
+        this._toldEdge = undefined;
         this._repository.notReady();
 
         if (this._currentEdge != null && this._currentEdge.requiresReplacementOnHeaderChange()) {
@@ -405,11 +409,19 @@ export class ServerEvalFeatureContext extends BaseClientContext {
         this._currentEdge = this._edgeServiceSupplier();
       }
 
+      const edge = this._currentEdge;
+      // the same context again, and its features are here: there is nothing to ask for (featurehub-protocol.yaml
+      // polling_transport.context_changed.same_context)
+      if (
+        edge !== undefined &&
+        edge === this._toldEdge &&
+        this._repository.contextAnswered === true
+      )
+        return;
+
       // asked at once, so that an answer for the previous context is not taken for this one's
-      await Promise.all([
-        this._currentEdge?.contextChange(this._xHeader, this.attributes),
-        followed,
-      ]);
+      await Promise.all([edge?.contextChange(newHeader, this.attributes), followed]);
+      if (newHeader === this._xHeader) this._toldEdge = edge;
       // a stream is only open by now: its features are still to come
       await this._currentEdge?.awaitFeatures?.();
     } catch (e) {
