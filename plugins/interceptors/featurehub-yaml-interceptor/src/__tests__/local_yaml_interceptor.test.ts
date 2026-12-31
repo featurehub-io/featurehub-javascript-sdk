@@ -27,6 +27,17 @@ function eventually(assertion: () => void): Promise<void> {
   return vi.waitFor(assertion, { timeout: 5000, interval: 50 });
 }
 
+/**
+ * Writes the file until the watcher has reloaded it. watchFile takes its first look at the file in the background, and
+ * never reports a write made before that.
+ */
+function writeUntil(file: string, content: string, assertion: () => void): Promise<void> {
+  return eventually(() => {
+    writeFileSync(file, content);
+    assertion();
+  });
+}
+
 const repo = {} as FeatureHubRepository;
 
 function fs(type: FeatureValueType): FeatureState {
@@ -39,7 +50,7 @@ describe("LocalYamlValueInterceptor", () => {
   let yamlFile: string;
 
   beforeEach(() => {
-    yamlFile = join(tmpdir(), `featurehub-test-${Date.now()}.yaml`);
+    yamlFile = join(tmpdir(), `featurehub-test-${process.pid}-${Date.now()}.yaml`);
   });
 
   afterEach(() => {
@@ -379,9 +390,9 @@ describe("LocalYamlValueInterceptor", () => {
       const i = new LocalYamlValueInterceptor(yamlFile, { watchForChanges: true });
       expect(i.matched("flag", repo)).toEqual([true, true]);
 
-      writeFileSync(yamlFile, "flagValues:\n  flag: false\n");
-
-      await eventually(() => expect(i.matched("flag", repo)).toEqual([true, false]));
+      await writeUntil(yamlFile, "flagValues:\n  flag: false\n", () =>
+        expect(i.matched("flag", repo)).toEqual([true, false]),
+      );
       i.close();
     });
 
@@ -390,9 +401,9 @@ describe("LocalYamlValueInterceptor", () => {
       const i = new LocalYamlValueInterceptor(yamlFile, { watchForChanges: true });
       expect(i.matched("newKey", repo)).toEqual([false, undefined]);
 
-      writeFileSync(yamlFile, "flagValues:\n  existing: 1\n  newKey: 42\n");
-
-      await eventually(() => expect(i.matched("newKey", repo)).toEqual([true, 42]));
+      await writeUntil(yamlFile, "flagValues:\n  existing: 1\n  newKey: 42\n", () =>
+        expect(i.matched("newKey", repo)).toEqual([true, 42]),
+      );
       i.close();
     });
 
@@ -401,9 +412,9 @@ describe("LocalYamlValueInterceptor", () => {
       const i = new LocalYamlValueInterceptor(yamlFile, { watchForChanges: true });
       expect(i.matched("gone", repo)).toEqual([true, true]);
 
-      writeFileSync(yamlFile, "flagValues:\n  kept: 99\n");
-
-      await eventually(() => expect(i.matched("gone", repo)).toEqual([false, undefined]));
+      await writeUntil(yamlFile, "flagValues:\n  kept: 99\n", () =>
+        expect(i.matched("gone", repo)).toEqual([false, undefined]),
+      );
       expect(i.matched("kept", repo)).toEqual([true, 99]);
       i.close();
     });

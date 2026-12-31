@@ -410,12 +410,16 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       }
     }
     const currentSha = await this._client.get(this._shaKey());
-    // a refresh only reads. If Redis has lost the features, FeatureHub's next update writes them: written from
-    // here, a process that had been disconnected could bring back features deleted meanwhile
-    if (currentSha === null || currentSha === this._lastSha) return;
+    if (currentSha === null) {
+      await this._fillIfNeverFilled();
+      return;
+    }
+    if (currentSha === this._lastSha) return;
 
     const features = await this._readFeaturesFromRedis();
-    if (features) {
+    if (!features) {
+      await this._fillIfNeverFilled();
+    } else {
       // the repository tells its listeners of an update only after it has made it: let it finish, so that _pending
       // counts every update it has had
       await nextTurn();
@@ -437,6 +441,20 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
       // not if they could not be read, as they may be repaired with the same sha
       this._lastSha = currentSha;
     }
+  }
+
+  /**
+   * A refresh that finds no features only reads: if Redis has lost them, FeatureHub's next update writes them. Written
+   * from here, a process that had been disconnected could bring back features deleted meanwhile. The exception is when
+   * this process has never seen any there, and has a full set whose write was given up: without it Redis stays empty
+   * until FeatureHub next has a change (feature-store.yaml redis_store.attach.on_error.never_filled).
+   */
+  private async _fillIfNeverFilled(): Promise<void> {
+    if (this._lastFeatures) return;
+    // there was nothing to write when it was first read, so a set that comes later removes only what it was seen to
+    if (!this._known) this._firstWriteDone = true;
+    // an update that is waiting writes the whole set. If another process stores one first, this is merged with it
+    else if (this._pending === 0) await this._storeFeatures(this._known);
   }
 
   // ── read-only mode ───────────────────────────────────────────────────────

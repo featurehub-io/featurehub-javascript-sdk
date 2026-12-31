@@ -2,7 +2,11 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { OpenFeature } from "@openfeature/server-sdk";
-import { EdgeFeatureHubConfig, FeatureValueType } from "featurehub-javascript-node-sdk";
+import {
+  EdgeFeatureHubConfig,
+  FeatureValueType,
+  setTestPolling,
+} from "featurehub-javascript-node-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { FeatureHubProvider } from "../provider";
@@ -24,6 +28,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setTestPolling(false);
   await OpenFeature.clearProviders();
   server.closeAllConnections();
   await new Promise((r) => server.close(r));
@@ -114,3 +119,44 @@ it("starts afresh if its own had stopped for good", async () => {
   expect(await read).toBe("third");
   expect(requests[2]!.header).toBe("plan=paid,userkey=ling");
 });
+
+it.each(["default/ling", "default/ling*kwong"])(
+  "asks again if its own was rejected and the first request of the new one fails, with %s",
+  async (apiKey) => {
+    setTestPolling(true);
+    const { port } = server.address() as AddressInfo;
+    let config!: EdgeFeatureHubConfig;
+    const provider = new FeatureHubProvider({
+      host: `http://127.0.0.1:${port}`,
+      apiKey,
+      configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+      cacheTimeToLiveMs: 100,
+      waitForReadyMs: 200,
+    });
+    const free = { targetingKey: "ling", plan: "free" };
+    OpenFeature.setContext(free);
+    await expect(OpenFeature.setProviderAndWait(provider)).rejects.toThrow(/did not become ready/);
+    const client = OpenFeature.getClient();
+    const first = requests.length;
+    requests.forEach(({ res }) => res.writeHead(403).end());
+    await vi.waitFor(() => expect(client.providerStatus).toBe("FATAL"));
+
+    config.closeEdge();
+    void config.newContext().build();
+    await vi.waitFor(() => expect(requests.length).toBe(first + 1));
+    // OpenFeature gives a fatal provider no reads, and with passive polling only a read asks again
+    expect(client.providerStatus).toBe("ERROR");
+    requests[first]!.res.writeHead(503).end();
+
+    await vi.waitFor(
+      async () => {
+        expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("none");
+        expect(requests.length).toBe(first + 2);
+      },
+      { timeout: 4000 },
+    );
+    await answer(first + 2, "omu");
+    await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+    expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("omu");
+  },
+);

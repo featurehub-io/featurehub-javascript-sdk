@@ -64,7 +64,7 @@ describe("LocalYamlFeatureStore", () => {
   let yamlFile: string;
 
   beforeEach(() => {
-    yamlFile = join(tmpdir(), `featurehub-store-test-${Date.now()}.yaml`);
+    yamlFile = join(tmpdir(), `featurehub-store-test-${process.pid}-${Date.now()}.yaml`);
   });
 
   afterEach(() => {

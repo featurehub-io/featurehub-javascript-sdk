@@ -714,6 +714,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
       return;
     }
     const wasReady = this.ready;
+    const wasRejected = this.lastReadiness === Readyness.Failed;
     this.lastReadiness = readiness;
 
     switch (readiness) {
@@ -743,8 +744,16 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         }
         break;
       default:
-        // NotReady: the features were cleared
+        // NotReady: the features were cleared, or a new connection has replaced a rejected one
         this.ready = false;
+        if (this.started && wasRejected) {
+          // no longer fatal: OpenFeature gives a fatal provider no reads, and with passive polling only a read asks
+          // FeatureHub again if the new connection's first request fails
+          this.eventSink.emit(PROVIDER_ERROR, {
+            message: "The connection FeatureHub rejected has been replaced: waiting for features",
+            errorCode: ErrorCode.GENERAL,
+          });
+        }
     }
   }
 
