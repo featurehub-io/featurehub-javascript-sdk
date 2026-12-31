@@ -1650,6 +1650,52 @@ describe("RedisSessionStore", () => {
       expect(redis.store.size).toBe(0);
       store.close();
     });
+
+    it("keeps what another process has stored since, if it came while the store was connecting", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      redis.watchFailTimes = 2;
+      const init = store.init();
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await init;
+      expect(redis.watchFailTimes).toBe(0); // it was given up
+      expect(redis.store.size).toBe(0);
+
+      seedRedis(redis, [ling, orm, tofu]);
+      await refresh();
+      expect(stored()).toEqual([ling, orm, tofu]);
+      expect(repo.feature("tofu").exists).toBe(true);
+      store.close();
+    });
+
+    it("keeps what another process stores between the attempts to write it", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 2 });
+      await store.init();
+      vi.spyOn(redis, "watch").mockImplementationOnce(async () => {
+        seedRedis(redis, [tofu]);
+      });
+      redis.watchFailTimes = 1;
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await vi.waitFor(() => expect(stored()).toHaveLength(3));
+      expect(stored()).toEqual([tofu, ling, orm]);
+      store.close();
+    });
+
+    it("is not written once a write that failed has seen features there, which may have been deleted", async () => {
+      const { store } = makeStore(redis, repo, {}, { retryUpdateCount: 1 });
+      await store.init();
+      // another process stores its features between this one's first look and its write, which then fails
+      vi.spyOn(redis, "watch").mockImplementationOnce(async () => {
+        seedRedis(redis, [{ ...ling, version: 0 }, orm]);
+      });
+      redis.watchFailTimes = 1;
+      repo.notify(SSEResultState.Features, [ling, orm], "streaming-service");
+      await vi.waitFor(() => expect(redis.watchFailTimes).toBe(0));
+      await flushAsync();
+      redis.store.clear();
+      await refresh();
+      expect(redis.store.size).toBe(0);
+      store.close();
+    });
   });
 
   // feature-store.yaml redis_store.attach.on_error

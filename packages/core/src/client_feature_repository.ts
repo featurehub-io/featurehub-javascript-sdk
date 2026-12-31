@@ -452,14 +452,32 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
     );
   }
 
-  connectionReplaced(): void {
+  replacingConnection(): { made(): void; notMade(): void } {
+    const heldBack = this._heldBack;
+    const connectionFailed = this._connectionFailed;
+    const environmentStale = this._environmentStale;
+    const wasFailed = this.readynessState === Readyness.Failed;
+
     this._replacements++;
     this._heldBack = undefined;
     this._connectionFailed = false;
     this._environmentStale = false;
-    if (this.readynessState === Readyness.Failed && this.setReadiness(Readyness.NotReady)) {
-      this.broadcastReadynessState(false);
-    }
+    if (wasFailed) this.setReadiness(Readyness.NotReady);
+    // not if the new one has reported something since
+    const stillNotReady = () => wasFailed && this.readynessState === Readyness.NotReady;
+
+    return {
+      made: () => {
+        if (stillNotReady()) this.broadcastReadynessState(false);
+      },
+      notMade: () => {
+        this._replacements--;
+        this._heldBack ??= heldBack;
+        this._connectionFailed ||= connectionFailed;
+        this._environmentStale ||= environmentStale;
+        if (stillNotReady()) this.setReadiness(Readyness.Failed);
+      },
+    };
   }
 
   receiverForContext(header: string): ContextReceiver {

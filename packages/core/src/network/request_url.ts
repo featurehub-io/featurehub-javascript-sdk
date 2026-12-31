@@ -11,20 +11,39 @@ export function splitUrl(url: string): [base: string, query: string] {
   return queryAt === -1 ? [whole, ""] : [whole.substring(0, queryAt), whole.substring(queryAt + 1)];
 }
 
+/** as a URL parser reads it: without tabs and line breaks, nor the control characters and spaces before it */
+function asParsed(url: string): string {
+  return url.replace(/[\t\r\n]/g, "").replace(/^[\0- ]+/, "");
+}
+
 /**
- * new URL, which also refuses a host name with a % in it, as the parser would decode it: only an IPv6 address, in
- * brackets, can have one (featurehub-protocol.yaml featurehub_edge.request_url.in_logs)
+ * Refuses a host name with a % in it, as a parser would decode it: only an IPv6 address, in brackets, can have one
+ * (featurehub-protocol.yaml featurehub_edge.request_url.host_name_escapes)
  */
-export function parseUrl(url: string): URL {
-  const parsed = new URL(url);
-  // a parser takes out tabs and line breaks, and takes a backslash for a /
+function refuseEscapedHost(url: string): void {
+  // a parser takes a backslash for a /
   const authority =
-    /^\s*[a-z][a-z0-9+.-]*:[\\/]*([^\\/?#]*)/i.exec(url.replace(/[\t\r\n]/g, ""))?.[1] ?? "";
+    /^(?:[a-z][a-z0-9+.-]*:[\\/]*|[\\/]{2,})([^\\/?#]*)/i.exec(asParsed(url))?.[1] ?? "";
   const host = authority.substring(authority.lastIndexOf("@") + 1);
   if (!host.startsWith("[") && host.includes("%")) {
     throw new InvalidConfigurationError("the FeatureHub URL is not valid");
   }
+}
+
+/** new URL, which also refuses a host name with a % in it */
+export function parseUrl(url: string): URL {
+  const parsed = new URL(url);
+  refuseEscapedHost(url);
   return parsed;
+}
+
+/**
+ * Throws if a request cannot be made to the URL. One with no scheme is left to fetch or EventSource: in a browser it is
+ * relative to the page, and elsewhere they refuse it.
+ */
+export function checkRequestUrl(url: string): void {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(asParsed(url))) parseUrl(url);
+  else refuseEscapedHost(url);
 }
 
 /**
@@ -74,7 +93,7 @@ export function fetchUrl(doFetch: typeof fetch, url: string, init: RequestInit):
     };
   };
   try {
-    parseUrl(url);
+    checkRequestUrl(url);
   } catch (e) {
     return Promise.resolve({ error: connectionFailure(url, e) });
   }

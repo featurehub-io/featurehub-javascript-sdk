@@ -160,3 +160,33 @@ it.each(["default/ling", "default/ling*kwong"])(
     expect(await client.getStringValue("kwong_pastry", "none", free)).toBe("omu");
   },
 );
+
+it("is READY again when catch-and-release was on as its own was rejected", async () => {
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling*kwong",
+    configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+    pollIntervalMs: 60000,
+  });
+  const started = OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  await answer(1, "first");
+  await started;
+  config.repository().catchAndReleaseMode = true;
+
+  config.closeEdge();
+  void config.newContext().build();
+  await vi.waitFor(() => expect(requests.length).toBe(2));
+  requests[1]!.res.writeHead(403).end();
+  await vi.waitFor(() => expect(client.providerStatus).toBe("STALE"));
+
+  config.closeEdge();
+  void config.newContext().build();
+  await answer(3, "third");
+  await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+  expect(await client.getStringValue("kwong_pastry", "none")).toBe("first");
+  await config.repository().release();
+  expect(await client.getStringValue("kwong_pastry", "none")).toBe("third");
+});

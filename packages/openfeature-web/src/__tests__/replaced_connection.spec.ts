@@ -108,3 +108,36 @@ it("starts afresh if its own had stopped for good, for the plan the user has by 
   expect(client.getStringValue("kwong_pastry", "none")).toBe("paid");
   expect(told).toEqual(["ready"]);
 });
+
+it("keeps the features held if the plan changes and goes back while its own is stopped", async () => {
+  const { port } = server.address() as AddressInfo;
+  let config!: EdgeFeatureHubConfig;
+  const provider = new FeatureHubWebProvider({
+    host: `http://127.0.0.1:${port}`,
+    apiKey: "default/ling",
+    configFactory: (o) => (config = new EdgeFeatureHubConfig(o.host, o.apiKey)),
+    pollIntervalMs: 60000,
+  });
+  const free = { targetingKey: "ling", plan: "free" };
+  await OpenFeature.setContext(free);
+  const started = OpenFeature.setProviderAndWait(provider);
+  const client = OpenFeature.getClient();
+  await vi.waitFor(() => expect(requests.length).toBe(1));
+  requests[0]!.res.statusCode = 236;
+  await answer(1, "free");
+  await started;
+  await vi.waitFor(() => expect(client.providerStatus).toBe("STALE"));
+
+  await OpenFeature.setContext({ targetingKey: "ling", plan: "paid" });
+  await OpenFeature.setContext(free);
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("free");
+
+  config.closeEdge();
+  void config.newContext().build();
+  await vi.waitFor(() => expect(requests.length).toBe(2));
+  expect(client.getStringValue("kwong_pastry", "none")).toBe("free");
+  expect(requests[1]!.header).toBe(requests[0]!.header);
+  await answer(2, "free again");
+  await vi.waitFor(() => expect(client.getStringValue("kwong_pastry", "none")).toBe("free again"));
+  await vi.waitFor(() => expect(client.providerStatus).toBe("READY"));
+});

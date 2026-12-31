@@ -406,15 +406,19 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       );
     }
 
-    // read-only mode never connects, whatever the connection mode and its interval are
-    const es = this._readOnly
-      ? new NoopEdgeService()
-      : edgeServSupplier(
-          repository || this.repository(),
-          this,
-          this._edgeType,
-          this.pollInterval(),
-        );
+    const target = repository ?? this.repository();
+    const replacing =
+      this._closedEdgeServices.length > 0 ? target.replacingConnection?.() : undefined;
+    let es: EdgeService;
+    try {
+      // read-only mode never connects, whatever the connection mode and its interval are
+      es = this._readOnly
+        ? new NoopEdgeService()
+        : edgeServSupplier(target, this, this._edgeType, this.pollInterval());
+    } catch (e) {
+      replacing?.notMade();
+      throw e;
+    }
 
     this._initialized = true;
 
@@ -425,9 +429,9 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       // the application's provider can give the same one each time
       if (edge !== es) edge.replaced?.();
     });
-    // last, as it can tell listeners, which may use the new one
-    if (closed.length > 0) (repository ?? this.repository()).connectionReplaced?.();
-    return es;
+    // last, as it tells listeners, which may use the new one, or have replaced it too
+    replacing?.made();
+    return this._edgeServices[0] ?? es;
   }
 
   /** the interval polling uses, which must have been given (in code or the environment) and be valid */

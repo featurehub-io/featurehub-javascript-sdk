@@ -354,6 +354,92 @@ describe("requests to FeatureHub", () => {
       );
     });
 
+    it.each([true, false])(
+      "are not wanted if the new one reports that it has failed as it is made (features first: %s)",
+      async (featuresFirst) => {
+        config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+        const repository = config.repository() as InternalFeatureRepository;
+        const edge = {
+          contextChange: () => Promise.resolve(),
+          clientEvaluated: () => true,
+          requiresReplacementOnHeaderChange: () => false,
+          close: () => {},
+          poll: () => Promise.resolve(),
+        };
+        config.edgeServiceProvider(() => {
+          repository.notify(SSEResultState.Failure, null, "omu");
+          return { ...edge };
+        });
+        const events: ConnectionEvent[] = [];
+        config.addConnectionEventListener((e) => events.push(e));
+        if (featuresFirst) repository.notify(SSEResultState.Features, [pastry("held")], "omu");
+        for (let made = 1; made < 3; made++) {
+          void config.newContext().build();
+          expect(config.connectionFailed).toBe(true);
+          expect(config.readiness).toBe(featuresFirst ? Readyness.Stale : Readyness.Failed);
+          expect(events.length).toBe(made);
+          config.closeEdge();
+        }
+      },
+    );
+
+    it("leave everything as it was if the new one cannot be made", async () => {
+      config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+      config.restPassive(0);
+      const readiness: Readyness[] = [];
+      config.addReadinessListener((r) => readiness.push(r));
+      await config.newContext().build();
+      await until(() => requests.length === 1);
+      reply(0, 403);
+      await until(() => config.connectionFailed);
+      const told = readiness.length;
+      config.closeEdge();
+      config.edgeServiceProvider(() => {
+        throw new Error("chago");
+      });
+      expect(() => config.newContext()).toThrow("chago");
+      expect(config.connectionFailed).toBe(true);
+      expect(config.readiness).toBe(Readyness.Failed);
+      expect(readiness.length).toBe(told);
+    });
+
+    it.each([true, false])(
+      "follow the one a listener makes when told NotReady, or none (it makes one: %s)",
+      async (makes) => {
+        config = new EdgeFeatureHubConfig(url, "default/ling");
+        config.restPassive(0);
+        const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+        void context.build();
+        await until(() => requests.length === 1);
+        reply(0, 403);
+        await until(() => config.readiness === Readyness.Failed);
+        let replaced = false;
+        config.addReadinessListener((r) => {
+          if (replaced || r !== Readyness.NotReady) return;
+          replaced = true;
+          config.closeEdge();
+          if (makes) void config.newContext().build();
+        });
+        config.closeEdge();
+        void config.newContext().build();
+        expect(replaced).toBe(true);
+        expect(config.edgeConnected).toBe(makes);
+        if (!makes) void config.newContext().build();
+        await until(() => requests.length > 1);
+        await wait(30);
+        requests.slice(1).forEach((_r, i) => reply(i + 1, 200, [pastry("free")]));
+        await until(() => config.isReady);
+
+        const before = requests.length;
+        void context.attributeValue("plan", ["paid"]).build();
+        await until(() => requests.length > before);
+        expect(requests.at(-1)!.header).toBe("plan=paid,userkey=ling");
+        reply(before, 200, [pastry("paid", 2)]);
+        await until(() => config.isReady);
+        expect(config.repository().feature("kwong_pastry").value).toBe("paid");
+      },
+    );
+
     it("are used if the application's provider gives the same one again", async () => {
       config = new EdgeFeatureHubConfig(url, "default/ling");
       const repository = config.repository() as InternalFeatureRepository;

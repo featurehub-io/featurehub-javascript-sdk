@@ -710,7 +710,9 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   }
 
   private onReadiness(readiness: Readyness): void {
-    if (readiness === this.lastReadiness) {
+    // with catch-and-release on, readiness listeners are not told of the Stale before this Ready
+    const recovered = readiness === Readyness.Ready && this.staleEmitted;
+    if (readiness === this.lastReadiness && !recovered) {
       return;
     }
     const wasReady = this.ready;

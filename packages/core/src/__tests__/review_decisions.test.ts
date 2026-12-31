@@ -16,7 +16,7 @@ import {
   Readyness,
   SSEResultState,
 } from "../index";
-import { parseUrl } from "../network/request_url";
+import { fetchUrl, parseUrl } from "../network/request_url";
 
 const feature = (id: string, key: string, value: string): FeatureState =>
   ({ id, key, version: 1, type: FeatureValueType.String, value, l: false }) as FeatureState;
@@ -185,6 +185,8 @@ describe("what is logged", () => {
     "http:ling-user:ling-pass@omu.co/edge",
     "http://ling-pass%C3%A9/edge", // a parser decodes the host name
     "http://ling-pass%41.co/edge",
+    "\u0001 http://ling-pass%41.co/edge", // a parser takes out what comes before the scheme
+    "//ling-pass%41.co/edge",
     "http://ling-pass%40omu.co/edge",
   ])("does not have them for the host %s", async (wrong) => {
     const lines = recorded();
@@ -220,6 +222,45 @@ describe("what is logged", () => {
       expect(parseUrl(url).hostname).toBe("omu.co");
     }
     expect(() => parseUrl("http://ling@omu%41.co")).toThrow(InvalidConfigurationError);
+  });
+
+  it("makes no request to a host name with a % in it, whatever comes before the scheme", async () => {
+    const fetched = vi.fn(() => Promise.resolve(new Response("[]")));
+    for (const url of ["\u0001http://omu%41.co/edge", "//omu%41.co/edge", "\\\\omu%41.co/edge"]) {
+      const { error } = (await fetchUrl(fetched as typeof fetch, url, {})) as { error: unknown };
+      expect(error).toBeInstanceOf(InvalidConfigurationError);
+    }
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  // a browser takes them as being on the page's own host
+  it("makes requests to a relative URL", async () => {
+    const urls: string[] = [];
+    const fetched = ((url: string) => {
+      urls.push(url);
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    }) as typeof fetch;
+    vi.stubGlobal("fetch", fetched);
+    const provider = FeatureHubEventSourceClient.eventSourceProvider;
+    FeatureHubEventSourceClient.eventSourceProvider = (url) => {
+      urls.push(url);
+      return { addEventListener: () => {}, close: () => {} } as any;
+    };
+    const configs = [
+      featureSnapshotConfig({ url: "/api/50%25/features", intervalMs: 0, fetch: fetched }),
+      new EdgeFeatureHubConfig("/omu", "default/ling*kwong").streaming(),
+    ];
+    try {
+      configs.forEach((config) => config.init());
+      await vi.waitFor(() => expect(urls.length).toBe(2));
+      expect(urls.map((url) => url.split("?")[0]).sort()).toEqual([
+        "/api/50%25/features",
+        "/omu/features/default/ling*kwong",
+      ]);
+    } finally {
+      configs.forEach((config) => config.forceClose());
+      FeatureHubEventSourceClient.eventSourceProvider = provider;
+    }
   });
 
   it("does not have them when updating a feature of a host that is not a valid URL", async () => {

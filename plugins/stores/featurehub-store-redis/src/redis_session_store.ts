@@ -124,6 +124,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    * then every operation tries that write first.
    */
   private _firstWriteDone = false;
+  /** features have been seen in Redis, if only by a write that then failed */
+  private _seenFilled = false;
+  /** Redis had no features when it was first read, so any there since are another process's, and are not removed */
+  private _foundEmpty = false;
   private _active = false;
   private _closed = false;
   private _init: Promise<void> | undefined;
@@ -227,7 +231,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   // ── Redis helpers ────────────────────────────────────────────────────────
 
   private async _readFeaturesFromRedis(): Promise<FeatureState[] | null> {
-    return this._parseFeatures(await this._client.get(this._featuresKey()));
+    const features = this._parseFeatures(await this._client.get(this._featuresKey()));
+    if (features) this._seenFilled = true;
+    return features;
   }
 
   private _parseFeatures(raw: string | null | undefined): FeatureState[] | null {
@@ -450,7 +456,8 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
    * until FeatureHub next has a change (feature-store.yaml redis_store.attach.on_error.never_filled).
    */
   private async _fillIfNeverFilled(): Promise<void> {
-    if (this._lastFeatures) return;
+    this._foundEmpty = true;
+    if (this._lastFeatures || this._seenFilled) return;
     // there was nothing to write when it was first read, so a set that comes later removes only what it was seen to
     if (!this._known) this._firstWriteDone = true;
     // an update that is waiting writes the whole set. If another process stores one first, this is merged with it
@@ -521,7 +528,10 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     received: FeatureState[] = [],
   ): Promise<void> {
     // the features the set leaves out are judged against those stored, which may not have been read yet
-    this._lastFeatures ??= (await this._readFeaturesFromRedis()) ?? undefined;
+    if (!this._lastFeatures && !this._foundEmpty) {
+      this._lastFeatures = (await this._readFeaturesFromRedis()) ?? undefined;
+      this._foundEmpty = !this._lastFeatures;
+    }
     await this._storeFeatures(
       features,
       new Set(this._missingFrom(features).map((f) => f.id)),

@@ -35,11 +35,12 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   receiverForContext?(header: string): ContextReceiver;
 
   /**
-   * Called when a connection is made in place of a closed one. What the closed one brought and catch-and-release still
+   * Called before a connection is made in place of a closed one, as it can report to the repository while it is being
+   * made. The listeners are told once made() is called, and all is as it was if notMade() is. What the closed one brought and catch-and-release still
    * holds back is dropped, as the new one brings every feature again, and that it stopped for good is forgotten: the
    * features held are Stale until the new one brings its own (featurehub-protocol.yaml transport.replaced_connection).
    */
-  connectionReplaced?(): void;
+  replacingConnection?(): { made(): void; notMade(): void };
 
   /**
    * The source of the shared store that supplies every feature in read-only mode: its full sets replace what is held,
