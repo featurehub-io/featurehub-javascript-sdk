@@ -1,6 +1,6 @@
 {
   "name": "featurehub-state-service",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Keeps FeatureHub features in Redis up to date",
   "author": "info@featurehub.io",
   "private": true,
