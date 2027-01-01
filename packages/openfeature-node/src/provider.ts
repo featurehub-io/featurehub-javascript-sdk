@@ -49,7 +49,10 @@ export interface FeatureHubProviderOptions extends BaseProviderOptions<FeatureHu
    * (in code or the environment), a `configFactory` can supply a config whose features come from stores.
    */
   apiKey?: string;
-  /** How long `initialize`, and a resolution whose context's features are not held, wait for them. Default 10s. */
+  /**
+   * How long `initialize`, and a resolution whose context's features are not held, wait for them. Default 10s. A
+   * resolution that comes while another context's features are awaited waits for those first, so it can take longer.
+   */
   waitForReadyMs?: number;
   /**
    * Build the FeatureHub config yourself, to attach value interceptors, feature stores and usage plugins.
@@ -89,10 +92,10 @@ export class FeatureHubProvider
 
   public readonly events = new OpenFeatureEventEmitter();
 
-  /** the last of the resolutions waiting to use the one active context (server-evaluated keys) */
+  /** the last of the contexts waiting to be the one active context (server-evaluated keys) */
   private turns: Promise<unknown> = Promise.resolve();
-  /** how many are waiting */
-  private waiting = 0;
+  /** those contexts, the one whose turn it is included, by signature: its resolutions share one request and one wait */
+  private waiting = new Map<string, Promise<void>>();
 
   /**
    * Settings not given in code come from the environment, setting by setting (featurehub-protocol.yaml
@@ -178,6 +181,7 @@ export class FeatureHubProvider
   override async onClose(): Promise<void> {
     // resolutions waiting on the closed config must not hold up those after another initialize
     this.turns = Promise.resolve();
+    this.waiting = new Map();
     await super.onClose();
   }
 
@@ -260,7 +264,7 @@ export class FeatureHubProvider
   private changesContext(context: EvaluationContext): boolean {
     if (this.clientEval || !this.config || !this.started || this.stopped) return false;
     try {
-      return this.waiting > 0 || this.usableSignature(context) !== this.activeSignature;
+      return this.waiting.size > 0 || this.usableSignature(context) !== this.activeSignature;
     } catch {
       return false; // it cannot be asked for
     }
@@ -285,37 +289,38 @@ export class FeatureHubProvider
       return this.capture(flagKey);
     }
 
-    // featurehub-protocol.yaml single_context.asynchronous_resolution: resolutions are serialised, and each
-    // waits at most waitForReadyMs, its turn included
-    const deadline = Date.now() + this.waitForReadyMs;
-    let finished = false;
-    const turn = this.turns.then(async () => {
-      // it has given up waiting: do not change the context for nobody
-      if (finished || this.config !== cfg) {
-        throw this.contextNotReady();
-      }
-      if (!this.holds(signature)) {
-        await this.holdContext(cfg, context, signature, deadline);
-      }
-      return this.capture(flagKey);
-    });
-    this.turns = turn.catch(() => {});
-    this.waiting++;
+    // taken as soon as its wait ends, before the next context's turn
+    return (this.waiting.get(signature) ?? this.takeTurn(cfg, context, signature)).then(() =>
+      this.capture(flagKey),
+    );
+  }
 
-    try {
-      let evaluation: FeatureEvaluation | undefined;
-      await this.within(
-        deadline,
-        turn.then((e) => (evaluation = e)),
-      );
-      if (evaluation === undefined) {
-        throw this.contextNotReady();
+  /**
+   * Waits for the contexts before this one, then up to waitForReadyMs for its own features, so one that FeatureHub
+   * does not answer for cannot use up the time of the next (featurehub-protocol.yaml
+   * single_context.asynchronous_resolution).
+   */
+  private takeTurn(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext,
+    signature: string,
+  ): Promise<void> {
+    const waiting = this.waiting;
+    const turn = this.turns.then(async () => {
+      try {
+        if (this.config !== cfg) {
+          throw this.contextNotReady(); // closed meanwhile
+        }
+        if (!this.holds(signature)) {
+          await this.holdContext(cfg, context, signature, Date.now() + this.waitForReadyMs);
+        }
+      } finally {
+        waiting.delete(signature); // a resolution after this one failed waits again
       }
-      return evaluation;
-    } finally {
-      finished = true;
-      this.waiting--;
-    }
+    });
+    waiting.set(signature, turn);
+    this.turns = turn.catch(() => {});
+    return turn;
   }
 
   /** the features held are this context's, and no change to another is in progress */

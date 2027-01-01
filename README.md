@@ -1154,6 +1154,9 @@ class MyEdgeService implements EdgeService {
 fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
 ```
 
+The last argument names the source of the features. It must not end with `-store`, as that is how the SDK recognises a
+[store](#backing-stores), and features from a store don't count as an answer from FeatureHub.
+
 Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
 context. With a server-evaluated key it takes a late answer to be for the current context, which could bring back your user's
 values from before the change.

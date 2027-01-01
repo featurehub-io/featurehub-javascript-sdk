@@ -43,6 +43,10 @@ export interface ConnectionEventListener {
   (event: ConnectionEvent): void;
 }
 
+/**
+ * Makes the connection that brings the features. One of your own gives the repository a source name that does not end
+ * in `-store`: that is how a store is recognised, whose features are not taken for FeatureHub's answer.
+ */
 export type EdgeServiceProvider = (
   repository: InternalFeatureRepository,
   config: FeatureHubConfig,
