@@ -7,6 +7,7 @@ import {
   fhLog,
   testPollingEnabled,
 } from "../feature_hub_config";
+import { isStoreSource } from "../feature_set";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureEnvironmentCollection, type FeatureState, SSEResultState } from "../models";
 import {
@@ -15,7 +16,14 @@ import {
   parseJson,
   SDK_VERSION,
 } from "./common";
-import { connectionFailure, type Fetched, fetchUrl, loggableUrl, parseUrl } from "./request_url";
+import {
+  connectionFailure,
+  type Fetched,
+  fetchUrl,
+  loggableUrl,
+  parseUrl,
+  unlessAborted,
+} from "./request_url";
 
 export interface PollingService {
   get frequency(): number;
@@ -28,6 +36,9 @@ export interface PollingService {
   // the promise returned is a fake promise, it is the responsibility of the outer caller to start the
   // poll again once this attribute header has changed
   attributeHeader(header: string): Promise<void>;
+
+  /** the header given next is a new context's, even if it is the same: what was fetched for it does not count */
+  newContext?(): void;
 
   busy: boolean;
 
@@ -78,6 +89,8 @@ export class PollingBase implements PollingService {
   private _requestedHeader: string | undefined;
   // while a new context's SHA is worked out; it fails if the SHA cannot be, until the context is asked for again
   private _contextChange: Promise<void> | undefined;
+  /** the request in flight */
+  private _inFlight: AbortController | undefined;
   protected _busy = false;
   protected _awaitingFirstPollResult = true;
   protected _outstandingPromises: Array<PromiseLikeData> = [];
@@ -122,11 +135,18 @@ export class PollingBase implements PollingService {
       // the repository holding the old context's features
       this._etag = undefined;
       this._contextChange = this.changeContext(header, ++this._contextGeneration);
+      // one for the context before, which may never be answered, does not hold up this one's (featurehub-protocol.yaml
+      // requests.changed_by_a_listener.in_flight)
+      this._inFlight?.abort();
       // whoever is waiting is told, here or in poll()
       this._contextChange.catch(() => {});
     }
 
     return this._contextChange;
+  }
+
+  newContext(): void {
+    this._requestedHeader = undefined;
   }
 
   private async changeContext(header: string, generation: number): Promise<void> {
@@ -211,6 +231,8 @@ export class PollingBase implements PollingService {
     }
 
     const requestGeneration = this._contextGeneration;
+    const controller = new AbortController();
+    this._inFlight = controller;
     // nothing here has the URL or the headers, as this is where the errors are thrown
     const request = await this.prepareRequest();
     if (request === undefined) {
@@ -218,16 +240,13 @@ export class PollingBase implements PollingService {
       return;
     }
 
-    // Create AbortController for timeout
-    const controller = new AbortController();
+    // until the whole answer is here
     const timeoutId = setTimeout(() => controller.abort(), request.timeout);
 
     try {
-      const fetched = await request.send(controller.signal);
+      const fetched = await unlessAborted(controller.signal, request.send(controller.signal));
       if ("error" in fetched) throw fetched.error;
       const response = fetched.response;
-
-      clearTimeout(timeoutId);
 
       if (requestGeneration !== this._contextGeneration) {
         this.superseded(requestGeneration);
@@ -250,7 +269,10 @@ export class PollingBase implements PollingService {
         return;
       }
 
-      const environments = PollingBase.decodeEnvironments(await response.text());
+      const environments = PollingBase.decodeEnvironments(
+        await unlessAborted(controller.signal, response.text()),
+      );
+      clearTimeout(timeoutId);
 
       if (requestGeneration !== this._contextGeneration) {
         this.superseded(requestGeneration);
@@ -508,6 +530,7 @@ export class FeatureHubPollingClient implements EdgeService {
   private _xHeader: string | undefined;
   // the features of the context in _xHeader have arrived
   private _contextHeld = false;
+  private _answered = false;
   // counts the changes of context
   private _contextChanges = 0;
   // how many there had been when it was closed
@@ -589,7 +612,12 @@ export class FeatureHubPollingClient implements EdgeService {
   public async contextChange(header: string): Promise<void> {
     if (this._config.clientEvaluated()) return;
 
-    if (this._xHeader !== header) {
+    // a listener told of a change put the context back as it was, so the one in between was never asked for, but the
+    // repository awaits the features again (featurehub-protocol.yaml requests.changed_by_a_listener)
+    const changedBack = this._contextHeld && this._repository.contextAnswered === false;
+    if (changedBack) this._pollingService?.newContext?.();
+
+    if (this._xHeader !== header || changedBack) {
       this._xHeader = header;
       this._contextChanges++;
       this._contextHeld = false;
@@ -749,6 +777,17 @@ export class FeatureHubPollingClient implements EdgeService {
     });
   }
 
+  /** FeatureHub has sent features: not those the browser keeps, which are brought before they are asked for */
+  public get answered(): boolean {
+    return this._answered;
+  }
+
+  public pollAgain(): Promise<void> {
+    // with an interval of 0, passive polling's never does once it has polled
+    this._whenPollingCacheExpires = Date.now() - 100;
+    return this.poll();
+  }
+
   public get canStart() {
     return this._startable;
   }
@@ -892,7 +931,7 @@ export class FeatureHubPollingClient implements EdgeService {
     this._frequency = frequency;
   }
 
-  private response(environments: Array<FeatureEnvironmentCollection>, _source?: string): void {
+  private response(environments: Array<FeatureEnvironmentCollection>, source?: string): void {
     // the features of every environment together are one full set (an empty list of environments is a
     // set with no features in it)
     const features = new Array<FeatureState>();
@@ -907,6 +946,7 @@ export class FeatureHubPollingClient implements EdgeService {
 
     // a response for an earlier context never gets here
     this._contextHeld = true;
+    if (!isStoreSource(source ?? "")) this._answered = true;
     this._repository.notify(SSEResultState.Features, features, "polling-service");
   }
 }

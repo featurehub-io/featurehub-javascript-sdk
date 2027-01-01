@@ -22,6 +22,7 @@ import {
   ownParameters,
   sendableQuery,
   splitUrl,
+  unlessAborted,
 } from "./request_url";
 
 export interface FeatureSnapshotClientOptions {
@@ -127,6 +128,7 @@ export class FeatureSnapshotEdgeService implements EdgeService {
   private _nextAllowed = 0;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _inFlight: Promise<void> | undefined;
+  private _controller: AbortController | undefined;
 
   constructor(repository: InternalFeatureRepository, options: FeatureSnapshotClientOptions) {
     this._repository = repository;
@@ -160,13 +162,15 @@ export class FeatureSnapshotEdgeService implements EdgeService {
 
     const url = snapshotRequestUrl(this._baseUrl, attributes);
     // the repository waits for the features of every new context, the first included, though its URL may be the one
-    // already fetched
-    const newContext = header !== this._contextHeader;
+    // already fetched, or a listener told of a change may have put the context back as it was
+    const newContext = header !== this._contextHeader || this._repository.contextAnswered === false;
     this._contextHeader = header;
     if (url !== this._requestUrl || (newContext && this._contextHeld)) {
       this._requestUrl = url;
       this._contextChanges++;
       this._contextHeld = false;
+      // one for the context before may never be answered
+      this._controller?.abort();
       // a 304 would leave the repository waiting for the context's features, even if they were the last fetched
       this._etag = undefined;
     }
@@ -285,12 +289,13 @@ export class FeatureSnapshotEdgeService implements EdgeService {
     const superseded = () => this._replaced || change !== this._contextChanges;
     const started = Date.now();
     const controller = new AbortController();
+    this._controller = controller;
     const timeout = this._requestTimeoutMs
       ? setTimeout(() => controller.abort(), this._requestTimeoutMs)
       : undefined;
 
     try {
-      const fetched = await request.send(controller.signal);
+      const fetched = await unlessAborted(controller.signal, request.send(controller.signal));
       if ("error" in fetched) throw fetched.error;
       const response = fetched.response;
 
@@ -315,7 +320,9 @@ export class FeatureSnapshotEdgeService implements EdgeService {
         throw new Error(`the feature snapshot server answered ${response.status}`);
       }
 
-      const snapshot = decodeFeatureSnapshot(await response.text());
+      const snapshot = decodeFeatureSnapshot(
+        await unlessAborted(controller.signal, response.text()),
+      );
 
       if (superseded()) return;
 

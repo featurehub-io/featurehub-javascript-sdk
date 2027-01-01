@@ -86,7 +86,7 @@ describe("build() with polling and a server-evaluated key", () => {
     expect(build.done).toBe(true);
     expect(config.readyness).toBe(Readyness.NotReady);
 
-    await vi.advanceTimersByTimeAsync(60000);
+    while (requests.length < 2) await vi.advanceTimersByTimeAsync(1000);
     requests[1]!.answer();
     await settle();
     expect(context.getString("kwong_pastry")).toBe("for free");

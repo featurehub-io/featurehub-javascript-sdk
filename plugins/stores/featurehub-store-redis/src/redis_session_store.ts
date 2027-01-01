@@ -7,6 +7,7 @@ import {
   fhLog,
   type InternalFeatureRepository,
   InvalidConfigurationError,
+  isStoreSource,
   type RawUpdateFeatureListener,
   readStoredFeatures,
   SSEResultState,
@@ -35,15 +36,6 @@ function withoutSecrets(e: unknown): unknown {
     ? e
     : new InvalidConfigurationError("the Redis URL is not valid");
 }
-
-// only FeatureHub's own features are shared: not those this store loaded, nor another store's (a local YAML file,
-// say)
-const STORE_SOURCES = new Set([
-  REDIS_STORE_SOURCE,
-  "local-yaml-store",
-  "local-session-store",
-  "memcache-store",
-]);
 
 export interface RedisSessionStoreOptions {
   /** Key prefix for all FeatureHub state in Redis (default: "featurehub") */
@@ -801,7 +793,7 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
     if (this._readOnly) {
       // Another store's full set has removed this one's features, which would not be
       // loaded again until they changed. This store's win, whichever was created first
-      const another = STORE_SOURCES.has(source) && source !== REDIS_STORE_SOURCE;
+      const another = isStoreSource(source) && source !== REDIS_STORE_SOURCE;
       if (another && this._lastFeatures && !this._closed) {
         this._repository?.notify(SSEResultState.Features, this._lastFeatures, REDIS_STORE_SOURCE);
       }
@@ -863,7 +855,9 @@ abstract class RedisSessionStoreBase implements RawUpdateFeatureListener {
   }
 
   private _follows(source: string): boolean {
-    return !this._readOnly && !STORE_SOURCES.has(source) && !this._closed;
+    // only FeatureHub's own features are shared: not those this store loaded, nor another store's (a local YAML file, or
+    // a store of the application's own, say)
+    return !this._readOnly && !isStoreSource(source) && !this._closed;
   }
 
   private async _write(

@@ -267,7 +267,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _xHeader: string | undefined;
   private _clientCount = 0;
   private _configClosed = false;
-  /** the connection that has taken the context as it is now, without failing */
+  /** the connection that has been told the context as it is now. Whether it has answered is contextAnswered */
   private _toldEdge: EdgeService | undefined;
   // the one user it is for, and the context last built, which a refused change goes back to
   private _built:
@@ -277,6 +277,8 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   private _builds = 0;
   // counts the changes of context, as a listener told of one can make another
   private _changes = 0;
+  /** the request for the context as it is now, from when a listener can first be told of the change until it ends */
+  private _asking: { ended: Promise<void> } | undefined;
   // each ends the wait of a build()
   private readonly _waiting = new Set<() => void>();
   private readonly newFeatureStateHandler;
@@ -322,6 +324,7 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   connectionClosed(): void {
     this._currentEdge = undefined;
     this._toldEdge = undefined;
+    this._asking = undefined;
   }
 
   private stopWaiting(): void {
@@ -387,8 +390,26 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   }
 
   private async fetchFeatures(): Promise<void> {
+    let newHeader: string;
     try {
-      const newHeader = xFeatureHubHeader(this.attributes);
+      newHeader = xFeatureHubHeader(this.attributes);
+    } catch (e) {
+      // text that is not valid Unicode cannot be encoded
+      fhLog.error("the context cannot be sent to FeatureHub", e);
+      return;
+    }
+    // its request is in flight, or is about to be made if a listener told of the change has asked
+    if (this._asking && newHeader === this._xHeader) return this._asking.ended;
+
+    let end = () => {};
+    const asking = { ended: new Promise<void>((resolve) => (end = resolve)) };
+    this._asking = asking;
+    const ended = () => {
+      if (this._asking === asking) this._asking = undefined;
+      end();
+    };
+
+    try {
       const attributes = this.attributes;
       let followed: Promise<void> | undefined;
 
@@ -404,19 +425,23 @@ export class ServerEvalFeatureContext extends BaseClientContext {
           fhLog.trace(
             "We are changing the contextSha and have to close the existing polling connection.",
           );
-          this._currentEdge.close();
+          const replaced = this._currentEdge;
           this._currentEdge = undefined;
+          replaced.close();
+          if (change !== this._changes) return; // as above, by an application's own connection as it closes
         }
 
         followed = this._repository.contextChanged?.(newHeader);
+        if (change !== this._changes) return; // as above, by a store that is told of it
       }
 
       if (this._currentEdge === undefined) {
+        // a listener told of something as it is made may replace it, and has to ask the new one itself
+        this._asking = undefined;
         this._currentEdge = this._edgeServiceSupplier();
+        if (this._asking !== undefined || newHeader !== this._xHeader) return;
+        this._asking = asking;
       }
-
-      // so has a listener told of something as the connection was made
-      if (newHeader !== this._xHeader) return;
 
       const edge = this._currentEdge;
       // the same context again, and its features are here: there is nothing to ask for (featurehub-protocol.yaml
@@ -428,15 +453,26 @@ export class ServerEvalFeatureContext extends BaseClientContext {
       )
         return;
 
+      // before it is asked, as one that brings a full set and then fails has answered
+      this._toldEdge = edge;
+      const ask = async () => {
+        try {
+          await edge?.contextChange(newHeader, attributes);
+          // a stream is only open by now: its features are still to come
+          await this._currentEdge?.awaitFeatures?.();
+        } finally {
+          // not once the stores have followed, as one of them may be waiting for this context itself
+          ended();
+        }
+      };
       // asked at once, so that an answer for the previous context is not taken for this one's
-      await Promise.all([edge?.contextChange(newHeader, attributes), followed]);
-      if (newHeader === this._xHeader) this._toldEdge = edge;
-      // a stream is only open by now: its features are still to come
-      await this._currentEdge?.awaitFeatures?.();
+      await Promise.all([ask(), followed]);
     } catch (e) {
       if (e) {
         fhLog.error("Failed to connect to FeatureHHub Edge to refresh context", e);
       }
+    } finally {
+      ended();
     }
   }
 

@@ -276,21 +276,17 @@ describe("polling follows the FeatureHub protocol", () => {
       serverEval.getHost().returns("http://localhost/");
       serverEval.getApiKeys().returns(["ling"]);
       serverEval.clientEvaluated().returns(false);
-      const client = new FeatureHubPollingClient(repo, serverEval, 5000);
-      let hold: ((r: Response) => void) | undefined;
+      const client = new FeatureHubPollingClient(repo, serverEval, 0);
       fetchSpy = vi
         .spyOn(global, "fetch")
-        .mockImplementationOnce(() => new Promise<Response>((resolve) => (hold = resolve)))
+        .mockImplementationOnce(() => new Promise<Response>(() => {}))
         .mockResolvedValueOnce(response(503, ""));
 
       try {
         const first = client.poll();
         await new Promise((r) => setTimeout(r, 5));
-        // waits behind the request in flight, then gets one of its own, which fails
+        // the request in flight is never answered: this one is made at once all the same, and fails
         const forLing = client.contextChange("userkey=ling");
-        // let it hash the new context and queue behind the request in flight
-        await new Promise((r) => setTimeout(r, 20));
-        hold!(response(200, []));
         await first;
 
         const settled = await Promise.race([
@@ -306,6 +302,23 @@ describe("polling follows the FeatureHub protocol", () => {
       } finally {
         client.close();
       }
+    });
+
+    it("gives up on an answer that stops part way, and polls again", async () => {
+      const client = new FeatureHubPollingClient(repo, config, 5000);
+      (client as unknown as { _options: { timeout: number } })._options.timeout = 30;
+      const stuck = response(200, []);
+      stuck.text = () => new Promise<string>(() => {});
+      fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockResolvedValueOnce(stuck)
+        .mockResolvedValueOnce(response(200, []));
+      client.poll().catch(() => {});
+      await new Promise((r) => setTimeout(r, 80));
+      expect(client.isTimerSet).toBe(true); // the next poll
+      await client.poll();
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      client.close();
     });
 
     it("keeps polling after a 5xx", async () => {

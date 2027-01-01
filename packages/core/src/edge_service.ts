@@ -30,4 +30,16 @@ export interface EdgeService {
   replaced?(): void;
 
   poll(fromUsage?: boolean): Promise<void>;
+
+  /**
+   * The application has initialised its config again, as its only request (with a polling interval of 0) failed: makes
+   * one more. Only needed by an edge service whose poll() would not.
+   */
+  pollAgain?(): Promise<void>;
+
+  /**
+   * Whether FeatureHub has answered a request with features. Only needed by an edge service that also brings features
+   * that were not asked for just now, such as those a browser keeps.
+   */
+  readonly answered?: boolean;
 }

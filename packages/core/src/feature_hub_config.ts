@@ -238,7 +238,11 @@ export interface FeatureHubConfig {
   // this is the fully constructed URL depending on if you are using polling or streaming
   featureUrl(): string;
 
-  // initialize the connection outside of the creation of a context
+  /**
+   * Makes the connection outside of the creation of a context. Calling it again does nothing, except with a
+   * client-evaluated key and a polling interval of 0: then it makes one more request if none has succeeded.
+   * The snapshot client (`featureSnapshotConfig`) does not: it fetches once.
+   */
   init(): FeatureHubConfig;
 
   /**

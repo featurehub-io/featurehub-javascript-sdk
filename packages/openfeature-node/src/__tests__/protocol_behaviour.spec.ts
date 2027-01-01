@@ -262,30 +262,154 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     expect(t.requests().at(-1)).toBe("plan=free");
   });
 
-  it("waits at most waitForReadyMs, its turn included, and does not change the context for nobody", async () => {
-    const never = new Promise(() => {});
+  it("gives a newer plan a wait of its own when FeatureHub never answers for the older one", async () => {
     const t = setup(
       {
         "": [feature("kwong_pastry", "omu&co")],
-        "plan=free": { features: [], after: never },
-        "plan=paid": { features: [], after: never },
-        "plan=trial": { features: [], after: never },
+        "plan=paid": { features: [], after: new Promise(() => {}) },
+        "plan=gold": {
+          features: [feature("kwong_pastry", "always wonder", 2)],
+          after: new Promise((resolve) => setTimeout(resolve, 400)),
+        },
+      },
+      300,
+    );
+    await t.start();
+    const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
+
+    const started = Date.now();
+    const paid = read("paid");
+    await tick();
+    const gold = [read("gold"), read("gold")]; // answered 400ms after this plan is first known, 100ms into its wait
+
+    expect((await paid).errorCode).toBe(ErrorCode.PROVIDER_NOT_READY);
+    expect(Date.now() - started).toBeLessThan(450);
+    expect((await Promise.all(gold)).map((d) => d.value)).toEqual([
+      "always wonder",
+      "always wonder",
+    ]);
+    expect(t.requests()).toEqual(["", "plan=paid", "plan=gold"]);
+  });
+
+  it("makes one request, and has one wait, for all the reads of a plan", async () => {
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "plan=paid": { features: [], after: new Promise(() => {}) },
+        "plan=gold": { features: [], after: new Promise(() => {}) },
       },
       200,
     );
     await t.start();
-
     const started = Date.now();
-    const results = await Promise.all(
-      ["free", "paid", "trial"].map((plan) =>
-        t.client.getStringDetails("kwong_pastry", "chago", { plan }),
-      ),
-    );
+    const ended: Record<string, number> = {};
+    const read = async (plan: string, name: string) => {
+      const details = await t.client.getStringDetails("kwong_pastry", "chago", { plan });
+      ended[name] = Date.now() - started;
+      return details.errorCode;
+    };
 
-    expect(results.every((d) => d.errorCode === ErrorCode.PROVIDER_NOT_READY)).toBe(true);
-    expect(Date.now() - started).toBeLessThan(550);
-    expect(t.requests()).not.toContain("plan=trial");
+    const reads = [read("paid", "paid"), read("gold", "gold"), read("paid", "paid again")];
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    reads.push(read("paid", "paid late"), read("gold", "gold late"));
+
+    expect(new Set(await Promise.all(reads))).toEqual(new Set([ErrorCode.PROVIDER_NOT_READY]));
+    for (const name of ["paid", "paid again", "paid late"]) expect(ended[name]).toBeLessThan(300);
+    for (const name of ["gold", "gold late"]) {
+      expect(ended[name]).toBeGreaterThan(350);
+      expect(ended[name]).toBeLessThan(550);
+    }
+    expect(t.requests()).toEqual(["", "plan=paid", "plan=gold"]);
   });
+
+  it("asks for none of the plans still waiting once it is closed", async () => {
+    const never = new Promise(() => {});
+    const t = setup(
+      {
+        "": [feature("kwong_pastry", "omu&co")],
+        "plan=paid": { features: [], after: never },
+        "plan=gold": { features: [], after: never },
+      },
+      300,
+    );
+    await t.start();
+    const reads = ["paid", "gold"].map((plan) =>
+      t.client.getStringDetails("kwong_pastry", "chago", { plan }),
+    );
+    await tick();
+    const requests = t.requests();
+    await t.provider.onClose();
+
+    for (const details of await Promise.all(reads)) {
+      expect(details).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
+    }
+    expect(requests).toEqual(["", "plan=paid"]);
+  });
+
+  it("never gives a read the value of the provider's next start", async () => {
+    const t = setup({
+      "": [feature("kwong_pastry", "omu&co")],
+      "plan=paid": [feature("kwong_pastry", "keep silent", 2)],
+      "plan=gold": [feature("kwong_pastry", "always wonder", 3)],
+    });
+    await t.start();
+    // as the wait for paid ends, and before the value is read, the provider is closed and has gold
+    const internals = t.provider as unknown as {
+      holdContext: (...args: unknown[]) => Promise<void>;
+      config: EdgeFeatureHubConfig | undefined;
+      sharedContext: unknown;
+      heldSignature: string | undefined;
+      activeSignature: string | undefined;
+    };
+    const hold = internals.holdContext.bind(t.provider);
+    internals.holdContext = async (...args) => {
+      await hold(...args);
+      const other = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/lingorm");
+      internals.config = other;
+      internals.activeSignature = internals.heldSignature = "plan=gold";
+    };
+    const details = await t.client.getStringDetails("kwong_pastry", "chago", { plan: "paid" });
+    expect(details).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
+  });
+
+  it.each(["readiness", "a raw update", "a feature"])(
+    "gives a read its own plan's value when a listener told of %s reads the flag for a newer plan",
+    async (kind) => {
+      const t = setup({
+        "": [feature("kwong_pastry", "omu&co")],
+        "plan=paid": [feature("kwong_pastry", "keep silent", 2)],
+        "plan=gold": [feature("kwong_pastry", "always wonder", 3)],
+      });
+      await t.start();
+      const read = (plan: string) => t.client.getStringDetails("kwong_pastry", "chago", { plan });
+      let gold: ReturnType<typeof read> | undefined;
+      let listening = false; // a listener is also told of what there is when it is added
+      const listener = () => {
+        if (listening) gold ??= read("gold");
+      };
+      const repo = t.repo();
+      const told = {
+        readiness: () => repo.addReadinessListener(listener),
+        "a raw update": () =>
+          (repo as InternalFeatureRepository).registerRawUpdateFeatureListener({
+            connected: true,
+            processUpdates: listener,
+            processUpdate: listener,
+            deleteFeature: listener,
+            close: () => {},
+            configChanged: () => {},
+          }),
+        "a feature": () => repo.feature("kwong_pastry").addListener(listener),
+      }[kind]!;
+      told();
+      listening = true;
+      const reading = read("paid");
+
+      expect((await reading).value).toBe("keep silent");
+      expect((await gold!).value).toBe("always wonder");
+      expect((await read("gold")).value).toBe("always wonder");
+    },
+  );
 
   it("serves only the context whose features it holds once the connection has stopped", async () => {
     const t = setup({
@@ -836,6 +960,44 @@ describe("a resolution waiting for the features of the user's new plan", () => {
       await provider.onClose();
     },
   );
+
+  it("asks once more when initialised again, if only a store has brought features", async () => {
+    let requests = 0;
+    let status = 503;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      return status === 200
+        ? new Response(JSON.stringify([{ id: "e", features: [feature("kwong_pastry", "mango")] }]))
+        : new Response("", { status });
+    });
+    setTestPolling(true);
+    const stored = { ...feature("kwong_pastry", "stored"), version: 0 };
+    const provider = new FeatureHubProvider({
+      host: "http://localhost:8085",
+      apiKey: "default/env-ling/client*key",
+      waitForReadyMs: 1000,
+      cacheTimeToLiveMs: 0,
+      configFactory: ({ host, apiKey }) => {
+        const config = new EdgeFeatureHubConfig(host!, apiKey!);
+        const repository = config.repository() as InternalFeatureRepository;
+        repository.notify(SSEResultState.Features, [stored], "chago-store");
+        return config;
+      },
+    });
+    const value = () => provider.resolveStringEvaluation("kwong_pastry", "none", free, console);
+    await provider.initialize(free);
+    await vi.waitFor(() => expect(requests).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await value()).value).toBe("stored");
+
+    status = 200;
+    await provider.initialize(free);
+    await vi.waitFor(async () => expect((await value()).value).toBe("mango"));
+    await provider.initialize(free);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(requests).toBe(2);
+    await provider.onClose();
+  });
 
   it("can wait without a time limit", async () => {
     const { provider, read } = await start({ cacheTimeToLiveMs: 600, waitForReadyMs: Infinity });

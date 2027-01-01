@@ -1,5 +1,6 @@
 import type { ClientContext, ContextRecord } from "./client_context";
 import { ClientFeatureRepository } from "./client_feature_repository";
+import { closeAll } from "./close_all";
 import { ClientEvalFeatureContext, ServerEvalFeatureContext } from "./context_impl";
 import type { EdgeService } from "./edge_service";
 import {
@@ -501,9 +502,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
     this._edgeServices.length = 0;
 
-    edges.forEach((es) => {
-      es.close();
-    });
+    closeAll([...edges], (es) => es.close());
     this._closedEdgeServices.push(...edges);
   }
 
@@ -516,8 +515,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
     this._usageAdapter?.close();
     this._usageAdapter = undefined;
     // they do not follow the repository, so it does not close them
-    this._readOnlyStores.forEach((store) => store.close());
-    this._readOnlyStores.length = 0;
+    closeAll(this._readOnlyStores, (store) => store.close());
     this._repository?.close();
     this._repository = undefined;
     this._clientContext = undefined;
@@ -539,20 +537,32 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
 
   init(): FeatureHubConfig {
     if (this._isClosed) return this;
-    if (!this._initialized) {
+    // with a client-evaluated key and an interval of 0, only this asks again (featurehub-protocol.yaml
+    // polling_transport.context_changed.initialised_again)
+    this.start(
+      this._firstRequestFailed &&
+        this.pollsOnce &&
+        this.clientEvaluated() &&
+        !this.connectionFailed && // for good
+        !(this._edgeServices[0]?.answered ?? this.repository().contextAnswered),
+    );
+    return this;
+  }
+
+  private start(askAgain = false): void {
+    if (this._isClosed) return;
+    if (!this._initialized || askAgain) {
+      this._firstRequestFailed = false;
       // ensure the repository exists
       this.repository();
 
       // ensure the edge service provider exists
-      this.getOrCreateEdgeService(this.edgeServiceProvider())
-        .poll()
-        .catch((e) => {
-          this._firstRequestFailed = true;
-          fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
-        });
+      const edge = this.getOrCreateEdgeService(this.edgeServiceProvider());
+      (askAgain && edge.pollAgain ? edge.pollAgain() : edge.poll()).catch((e) => {
+        this._firstRequestFailed = true;
+        fhLog.error(`Failed to connect to FeatureHub Edge ${e}`);
+      });
     }
-
-    return this;
   }
 
   get builtContext(): ContextRecord | undefined {
@@ -566,7 +576,7 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   }
 
   async waitForReady(timeoutMs = 10000, endIfOnlyRequestFails = false): Promise<Readyness> {
-    this.init();
+    this.start();
 
     const deadline = Date.now() + timeoutMs;
 

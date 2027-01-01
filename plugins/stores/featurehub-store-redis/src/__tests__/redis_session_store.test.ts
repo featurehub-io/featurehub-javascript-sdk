@@ -710,16 +710,22 @@ describe("RedisSessionStore", () => {
       store.close();
     });
 
-    it("does not write another store's features", async () => {
+    // feature-store.yaml conformance own-store-is-a-store
+    it.each([
+      ["local-yaml-store", false],
+      ["chago-store", false],
+      ["chago", true],
+    ])("writes what comes from %s: %s", async (source, writes) => {
       const { store } = makeStore(redis, repo);
       const init = store.init();
-      repo.notify(SSEResultState.Features, [ling], "local-yaml-store");
+      repo.notify(SSEResultState.Features, [ling], source);
       connected();
       await init;
-      repo.notify(SSEResultState.Features, [ling, orm], "local-yaml-store");
+      repo.notify(SSEResultState.Features, [ling, orm], source);
       await flushAsync();
 
-      expect(redis.store.size).toBe(0);
+      if (writes) expect(stored()).toEqual([ling, orm]);
+      else expect(redis.store.size).toBe(0);
       store.close();
     });
   });

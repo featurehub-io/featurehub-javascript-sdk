@@ -951,6 +951,9 @@ durable location. On startup they replay the stored state into the repository im
 the first edge connection is established — so your application has a usable set of feature values
 from the moment it starts.
 
+If you write your own store, end the name of the source it gives the repository with `-store`, `my-cache-store` say.
+That is how the SDK tells a store's features, which may be out of date, from FeatureHub's own.
+
 ### [`featurehub-store-redis`](https://www.npmjs.com/package/featurehub-store-redis) — Redis (Node.js only)
 
 Persists feature state to Redis for multi-instance Node.js deployments. All instances share a
@@ -1150,6 +1153,9 @@ class MyEdgeService implements EdgeService {
 
 fhConfig.edgeServiceProvider((repository) => new MyEdgeService(repository));
 ```
+
+The last argument names the source of the features. It must not end with `-store`, as that is how the SDK recognises a
+[store](#backing-stores), and features from a store don't count as an answer from FeatureHub.
 
 Calling `repository.notify` directly is still fine with a client-evaluated key, as its features are the same for every
 context. With a server-evaluated key it takes a late answer to be for the current context, which could bring back your user's
