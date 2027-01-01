@@ -266,6 +266,62 @@ describe("initialising again with an interval of 0", () => {
     }
   });
 
+  it("asks once more though the browser had kept features, as no request has succeeded", async () => {
+    let requests = 0;
+    let status = 503;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      const body = JSON.stringify([{ id: "e", features: [pastry("tofu", 2)] }]);
+      return new Response(status === 200 ? body : "", { status });
+    });
+    // as the browser SDK's does
+    class KeepsFeatures extends PollingBase {
+      private brought = false;
+      override async preload(): Promise<boolean> {
+        if (!this.brought) {
+          this.brought = true;
+          this._callback([{ id: "e", features: [pastry("char-siu")] }], "browser-store");
+        }
+        return false;
+      }
+    }
+    const provider = FeatureHubPollingClient.pollingClientProvider;
+    FeatureHubPollingClient.pollingClientProvider = (options, u, frequency, callback) =>
+      new (KeepsFeatures as any)(u, frequency, webCryptoHexHash, options, callback);
+    try {
+      config = new EdgeFeatureHubConfig(url, "default/ling*kwong");
+      config.restActive(0);
+      config.init();
+      await wait(20);
+      expect(config.newContext().getString("kwong_pastry")).toBe("char-siu");
+      expect(requests).toBe(1);
+
+      status = 200;
+      config.init();
+      await wait(20);
+      expect(config.newContext().getString("kwong_pastry")).toBe("tofu");
+      config.init();
+      await wait(20);
+      expect(requests).toBe(2);
+    } finally {
+      FeatureHubPollingClient.pollingClientProvider = provider;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not ask a connection that has failed for good", async () => {
+    const { repository, poll, outcomes } = start("ling*kwong");
+    outcomes.push(() => {
+      repository.notify(SSEResultState.Failure, null, "omu");
+      return Promise.reject(new Error("404"));
+    });
+    config.init();
+    await wait();
+    config.init();
+    await wait();
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["a server-evaluated key", "ling", 0],
     ["a longer interval", "ling*kwong", 60000],

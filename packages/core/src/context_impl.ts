@@ -425,11 +425,14 @@ export class ServerEvalFeatureContext extends BaseClientContext {
           fhLog.trace(
             "We are changing the contextSha and have to close the existing polling connection.",
           );
-          this._currentEdge.close();
+          const replaced = this._currentEdge;
           this._currentEdge = undefined;
+          replaced.close();
+          if (change !== this._changes) return; // as above, by an application's own connection as it closes
         }
 
         followed = this._repository.contextChanged?.(newHeader);
+        if (change !== this._changes) return; // as above, by a store that is told of it
       }
 
       if (this._currentEdge === undefined) {

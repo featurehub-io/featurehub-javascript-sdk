@@ -107,6 +107,84 @@ describe("a listener that changes the user's plan back while it is changing", ()
       })),
   };
 
+  // the connection exists already, so nothing else finds that the older change has been replaced
+  it.each(Object.keys(connect))(
+    "is asked for the newest plan when a store that is told of one changes it: %s",
+    async (how) => {
+      config = new EdgeFeatureHubConfig(url, "default/ling");
+      connect[how]!();
+      const repository = config.repository() as InternalFeatureRepository;
+      const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+      await context.build();
+
+      let gold: Promise<unknown> | undefined;
+      const store = { processUpdates: () => {}, close: () => {} };
+      const told: string[] = [];
+      repository.registerRawUpdateFeatureListener({
+        ...store,
+        contextChanged: (header: string) => {
+          if (header.includes("paid")) {
+            gold ??= context.attributeValue("plan", ["gold"]).build();
+          }
+        },
+      } as never);
+      repository.registerRawUpdateFeatureListener({
+        ...store,
+        contextChanged: (header: string) => void told.push(header.split(",")[0]!),
+      } as never);
+
+      const plans: string[] = [];
+      const edge = (
+        context as unknown as {
+          _currentEdge: { contextChange: (header: string, attributes: unknown) => Promise<void> };
+        }
+      )._currentEdge;
+      const change = edge.contextChange.bind(edge);
+      edge.contextChange = (header: string, attributes: unknown) => {
+        plans.push(header.split(",")[0]!);
+        return change(header, attributes);
+      };
+      const paid = context.attributeValue("plan", ["paid"]).build();
+      await Promise.race([Promise.all([paid, gold]), wait(1000)]);
+      await wait(20);
+
+      expect(plans).toEqual(["plan=gold"]);
+      expect(told.at(-1)).toBe("plan=gold");
+      expect(config.readiness).toBe(Readyness.Ready);
+      expect(context.getString("kwong_pastry")).toBe("answer 2");
+    },
+  );
+
+  it("is asked for the newest plan when the connection it replaces changes it as it closes", async () => {
+    config = new EdgeFeatureHubConfig(url, "default/ling");
+    const plans: string[] = [];
+    let gold: Promise<unknown> | undefined;
+    config.edgeServiceProvider((repository) => ({
+      contextChange: async (header: string) => {
+        plans.push(header.split(",")[0]!);
+        asked++;
+        const features = [pastry()];
+        await wait(5);
+        repository.receiverForContext!(header).notify(SSEResultState.Features, features, "omu");
+      },
+      clientEvaluated: () => false,
+      requiresReplacementOnHeaderChange: () => true,
+      close: () => {
+        if (plans.length === 1) gold ??= context.attributeValue("plan", ["gold"]).build();
+      },
+      poll: () => Promise.resolve(),
+    }));
+    const context = config.newContext().userKey("ling").attributeValue("plan", ["free"]);
+    await context.build();
+
+    const paid = context.attributeValue("plan", ["paid"]).build();
+    await Promise.race([Promise.all([paid, gold]), wait(1000)]);
+    await wait(20);
+
+    expect(plans).toEqual(["plan=free", "plan=gold"]);
+    expect(context.getString("kwong_pastry")).toBe("answer 2");
+  });
+
   it.each(Object.keys(connect))("has its features asked for again: %s", async (how) => {
     config = new EdgeFeatureHubConfig(url, "default/ling");
     connect[how]!();

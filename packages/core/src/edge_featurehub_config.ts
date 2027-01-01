@@ -543,7 +543,8 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       this._firstRequestFailed &&
         this.pollsOnce &&
         this.clientEvaluated() &&
-        !this.repository().contextAnswered,
+        !this.connectionFailed && // for good
+        !(this._edgeServices[0]?.answered ?? this.repository().contextAnswered),
     );
     return this;
   }

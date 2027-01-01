@@ -7,6 +7,7 @@ import {
   fhLog,
   testPollingEnabled,
 } from "../feature_hub_config";
+import { isStoreSource } from "../feature_set";
 import type { InternalFeatureRepository } from "../internal_feature_repository";
 import { type FeatureEnvironmentCollection, type FeatureState, SSEResultState } from "../models";
 import {
@@ -529,6 +530,7 @@ export class FeatureHubPollingClient implements EdgeService {
   private _xHeader: string | undefined;
   // the features of the context in _xHeader have arrived
   private _contextHeld = false;
+  private _answered = false;
   // counts the changes of context
   private _contextChanges = 0;
   // how many there had been when it was closed
@@ -775,6 +777,11 @@ export class FeatureHubPollingClient implements EdgeService {
     });
   }
 
+  /** FeatureHub has sent features: not those the browser keeps, which are brought before they are asked for */
+  public get answered(): boolean {
+    return this._answered;
+  }
+
   public pollAgain(): Promise<void> {
     // with an interval of 0, passive polling's never does once it has polled
     this._whenPollingCacheExpires = Date.now() - 100;
@@ -924,7 +931,7 @@ export class FeatureHubPollingClient implements EdgeService {
     this._frequency = frequency;
   }
 
-  private response(environments: Array<FeatureEnvironmentCollection>, _source?: string): void {
+  private response(environments: Array<FeatureEnvironmentCollection>, source?: string): void {
     // the features of every environment together are one full set (an empty list of environments is a
     // set with no features in it)
     const features = new Array<FeatureState>();
@@ -939,6 +946,7 @@ export class FeatureHubPollingClient implements EdgeService {
 
     // a response for an earlier context never gets here
     this._contextHeld = true;
+    if (!isStoreSource(source ?? "")) this._answered = true;
     this._repository.notify(SSEResultState.Features, features, "polling-service");
   }
 }

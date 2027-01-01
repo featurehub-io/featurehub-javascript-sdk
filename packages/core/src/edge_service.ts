@@ -36,4 +36,10 @@ export interface EdgeService {
    * one more. Only needed by an edge service whose poll() would not.
    */
   pollAgain?(): Promise<void>;
+
+  /**
+   * Whether FeatureHub has answered a request with features. Only needed by an edge service that also brings features
+   * that were not asked for just now, such as those a browser keeps.
+   */
+  readonly answered?: boolean;
 }
