@@ -113,7 +113,16 @@ export function updatedFeatures(
     }
   }
 
-  for (const [key, f] of onePerKey(current, origin.fromStore === true)) {
+  // and so have any others the store has under such a key, all of which are ignored: they are in its set all the same
+  const applicable = current.filter((f) => {
+    const there = held.get(f.key);
+    if (!there || !keepKey.has(there) || !isAnother(there, f)) return true;
+    const other = byId.get(f.id);
+    if (other) present.add(other);
+    return false;
+  });
+
+  for (const [key, f] of onePerKey(applicable, origin.fromStore === true)) {
     const there = held.get(key);
     const same =
       (there && !isAnother(there, f) ? there : undefined) ?? (f.id ? byId.get(f.id) : undefined);

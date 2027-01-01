@@ -390,7 +390,14 @@ export class ServerEvalFeatureContext extends BaseClientContext {
   }
 
   private async fetchFeatures(): Promise<void> {
-    const newHeader = xFeatureHubHeader(this.attributes);
+    let newHeader: string;
+    try {
+      newHeader = xFeatureHubHeader(this.attributes);
+    } catch (e) {
+      // text that is not valid Unicode cannot be encoded
+      fhLog.error("the context cannot be sent to FeatureHub", e);
+      return;
+    }
     // its request is in flight, or is about to be made if a listener told of the change has asked
     if (this._asking && newHeader === this._xHeader) return this._asking.ended;
 

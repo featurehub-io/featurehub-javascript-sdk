@@ -227,6 +227,33 @@ describe("a store's copy from before a rename", () => {
     }
   });
 
+  it("keeps every other feature that the store has under a key FeatureHub gave to another", () => {
+    const stored = [
+      f("1", 1, "uni", "old"),
+      f("2", 2, "chago", "orm"),
+      f("3", 2, "chago", "tofu"),
+    ] as const;
+    for (const order of [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]) {
+      const repo = new ClientFeatureRepository();
+      features(
+        repo,
+        EDGE,
+        f("1", 2, "chago", "ling"),
+        f("2", 1, "juad", "orm"),
+        f("3", 1, "fiona", "tofu"),
+      );
+      features(repo, STORE, ...order.map((i) => stored[i]!));
+      expect(held(repo)).toEqual({ chago: "ling", juad: "orm", fiona: "tofu" });
+    }
+  });
+
   it("changes nothing, wherever it has the features and in whatever order", () => {
     const keys = ["ling", "orm", "tofu", "juad"];
     const versions = [2, 1, 3];

@@ -91,6 +91,31 @@ describe("an application's own connection", () => {
     },
   );
 
+  it("is not asked for a context that cannot be sent, and building that ends at once", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    const { config, told, context } = own((header, repository) =>
+      repository.notify(SSEResultState.Features, [pastry(header)], "omu"),
+    );
+    try {
+      await context.build();
+      const ended = context
+        .attributeValue("plan", ["\uD800"]) // half of a surrogate pair
+        .build()
+        .then(() => "ended");
+      expect(await Promise.race([ended, wait(500)])).toBe("ended");
+      await wait();
+      expect(unhandled).toEqual([]);
+      expect(told).toEqual(["plan=free"]);
+      await context.attributeValue("plan", ["paid"]).build();
+      expect(told).toEqual(["plan=free", "plan=paid"]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      config.forceClose();
+    }
+  });
+
   it("is asked for the newest plan if it changes while a request is in flight", async () => {
     const answers: Array<() => void> = [];
     const { config, told, context } = own(
@@ -253,4 +278,25 @@ describe("initialising again with an interval of 0", () => {
     await wait();
     expect(poll).toHaveBeenCalledTimes(1);
   });
+});
+
+it("init() does nothing once the config is closed, though its only request had failed", async () => {
+  const config = new EdgeFeatureHubConfig(url, "default/ling/*orm");
+  config.restPassive(0);
+  let polls = 0;
+  config.edgeServiceProvider(() => ({
+    contextChange: () => Promise.resolve(),
+    clientEvaluated: () => true,
+    requiresReplacementOnHeaderChange: () => false,
+    close: () => {},
+    poll: () => {
+      polls++;
+      return Promise.reject(new Error("chago"));
+    },
+  }));
+  config.init();
+  await wait();
+  config.forceClose();
+  expect(() => config.init()).not.toThrow();
+  expect(polls).toBe(1);
 });

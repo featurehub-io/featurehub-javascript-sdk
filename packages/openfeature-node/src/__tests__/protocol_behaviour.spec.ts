@@ -346,6 +346,32 @@ describe("FeatureHubProvider against the FeatureHub SDK's protocol behaviour", (
     expect(requests).toEqual(["", "plan=paid"]);
   });
 
+  it("never gives a read the value of the provider's next start", async () => {
+    const t = setup({
+      "": [feature("kwong_pastry", "omu&co")],
+      "plan=paid": [feature("kwong_pastry", "keep silent", 2)],
+      "plan=gold": [feature("kwong_pastry", "always wonder", 3)],
+    });
+    await t.start();
+    // as the wait for paid ends, and before the value is read, the provider is closed and has gold
+    const internals = t.provider as unknown as {
+      holdContext: (...args: unknown[]) => Promise<void>;
+      config: EdgeFeatureHubConfig | undefined;
+      sharedContext: unknown;
+      heldSignature: string | undefined;
+      activeSignature: string | undefined;
+    };
+    const hold = internals.holdContext.bind(t.provider);
+    internals.holdContext = async (...args) => {
+      await hold(...args);
+      const other = new EdgeFeatureHubConfig("http://localhost:8085", "default/env-ling/lingorm");
+      internals.config = other;
+      internals.activeSignature = internals.heldSignature = "plan=gold";
+    };
+    const details = await t.client.getStringDetails("kwong_pastry", "chago", { plan: "paid" });
+    expect(details).toMatchObject({ value: "chago", errorCode: ErrorCode.PROVIDER_NOT_READY });
+  });
+
   it.each(["readiness", "a raw update", "a feature"])(
     "gives a read its own plan's value when a listener told of %s reads the flag for a newer plan",
     async (kind) => {

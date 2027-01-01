@@ -184,7 +184,8 @@ describe("a request for an earlier context", () => {
       void follow(repo, edge, PAID);
       const again = follow(repo, edge, FREE);
       reply(0, 403);
-      await until(() => requests.length >= 2 && requests.at(-1)!.plan === "free");
+      // the one for paid may be sent too, and arrive after it
+      await until(() => requests.slice(1).some((r) => r.plan === "free"));
       expect(repo.connectionFailed).toBe(false);
       requests.slice(1).forEach((_, i) => accept(i + 1, "for free"));
       await again;

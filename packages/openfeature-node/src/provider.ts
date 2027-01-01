@@ -290,9 +290,10 @@ export class FeatureHubProvider
     }
 
     // taken as soon as its wait ends, before the next context's turn
-    return (this.waiting.get(signature) ?? this.takeTurn(cfg, context, signature)).then(() =>
-      this.capture(flagKey),
-    );
+    await (this.waiting.get(signature) ?? this.takeTurn(cfg, context, signature));
+    // closed, and perhaps started again with another context, meanwhile
+    if (this.config !== cfg || !this.holds(signature)) throw this.contextNotReady();
+    return this.capture(flagKey);
   }
 
   /**

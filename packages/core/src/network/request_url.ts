@@ -105,6 +105,16 @@ export function fetchUrl(doFetch: typeof fetch, url: string, init: RequestInit):
   }
 }
 
+/** The work, or a failure as soon as it is aborted, as an application's fetch need not take any notice of the signal */
+export function unlessAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error("the request took too long, or is no longer needed"));
+    if (signal.aborted) abort();
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 /** encodeURIComponent for a query: a ' is encoded too, as fetch and EventSource would send it so anyway */
 export function encodeQueryComponent(value: string): string {
   return encodeURIComponent(value).replace(/'/g, "%27");

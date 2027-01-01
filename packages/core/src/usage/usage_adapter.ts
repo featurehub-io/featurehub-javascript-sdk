@@ -1,3 +1,4 @@
+import { closeAll } from "../close_all";
 import { FHLog } from "../feature_hub_config";
 import type { FeatureHubRepository } from "../featurehub_repository";
 import { type UsageEvent, type UsagePlugin } from "./usage";
@@ -34,7 +35,7 @@ export class UsageAdapter {
 
   public close() {
     this.repository.removeUsageStream(this.usageStreamHandler);
-    this.plugins.forEach((p) => p.close?.());
+    closeAll(this.plugins, (p) => p.close?.());
   }
 
   public registerPlugin(plugin: UsagePlugin) {

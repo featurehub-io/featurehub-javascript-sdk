@@ -1,4 +1,5 @@
 import type { ClientContext, ContextRecord } from "./client_context";
+import { closeAll } from "./close_all";
 import type { EvaluatedFeature } from "./evaluated_feature";
 import {
   type CatchReleaseListenerHandler,
@@ -380,13 +381,11 @@ export class ClientFeatureRepository implements InternalFeatureRepository {
   }
 
   public close(): void {
-    this._matchers.forEach((m) => m.close?.());
-    this._matchers.length = 0;
-    // these might try and unregister themselves as we close them.
-    [...this._rawUpdateListeners.values()].forEach(
-      (l) => void Promise.resolve().then(() => l.close()),
-    );
+    closeAll(this._matchers, (m) => m.close?.());
+    const listeners = [...this._rawUpdateListeners.values()];
     this._rawUpdateListeners.clear();
+    // after the updates they have yet to be told of
+    closeAll(listeners, (l) => Promise.resolve().then(() => l.close()));
   }
 
   public valueInterceptorMatched(
