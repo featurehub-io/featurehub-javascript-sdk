@@ -1,6 +1,6 @@
 {
   "name": "featurehub-store-localstorage",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "This is intended to speed up the loading of state when in a browser.",
   "author": "info@featurehub.io",
   "type": "module",
