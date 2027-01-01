@@ -102,6 +102,10 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
   private _edgeServices: Array<EdgeService> = [];
   // closed, and to be told once there is another in their place
   private _closedEdgeServices: Array<EdgeService> = [];
+  /** how many connections are being made: a listener told of what one reports meanwhile can make another */
+  private _making = 0;
+  /** tells the connections being made now that a newer one has taken their place */
+  private _supersede: (() => void) | undefined;
   private _clientContext: ServerEvalFeatureContext | undefined;
   private _initialized = false;
   private _usageAdapter: UsageAdapter | undefined;
@@ -406,24 +410,60 @@ export class EdgeFeatureHubConfig implements FeatureHubConfig {
       );
     }
 
-    // read-only mode never connects, whatever the connection mode and its interval are
-    const es = this._readOnly
-      ? new NoopEdgeService()
-      : edgeServSupplier(
-          repository || this.repository(),
-          this,
-          this._edgeType,
-          this.pollInterval(),
-        );
+    const target = repository ?? this.repository();
+    const replacing =
+      this._closedEdgeServices.length > 0 || this._making > 0
+        ? target.replacingConnection?.()
+        : undefined;
+    let es: EdgeService | undefined;
+    const making = target.makingConnection?.();
+    const outer = this._supersede;
+    this._supersede = () => {
+      making?.superseded();
+      outer?.();
+    };
+    this._making++;
+    try {
+      // read-only mode never connects, whatever the connection mode and its interval are
+      es = this._readOnly
+        ? new NoopEdgeService()
+        : edgeServSupplier(target, this, this._edgeType, this.pollInterval());
+    } catch (e) {
+      making?.made(false);
+      // what it was replacing has been replaced by another if a listener made one meanwhile
+      if (this._edgeServices.length === 0) replacing?.notMade();
+      throw e;
+    } finally {
+      this._making--;
+      this._supersede = outer;
+    }
+
+    // it reported something as it was made, and a listener told of that has already replaced it
+    const newer = this._edgeServices[0];
+    if (newer !== undefined) {
+      making?.made(newer === es);
+      if (newer !== es) {
+        es.close();
+        es.replaced?.();
+      }
+      replacing?.made();
+      return this._edgeServices[0] ?? newer;
+    }
 
     this._initialized = true;
 
-    if (this._closedEdgeServices.length > 0)
-      (repository ?? this.repository()).connectionReplaced?.();
-    this._closedEdgeServices.forEach((closed) => closed.replaced?.());
+    const closed = this._closedEdgeServices;
     this._closedEdgeServices = [];
     this._edgeServices.push(es);
-    return es;
+    this._supersede?.(); // those that were still being made when this one was
+    closed.forEach((edge) => {
+      // the application's provider can give the same one each time
+      if (edge !== es) edge.replaced?.();
+    });
+    // last, as these tell listeners, which may use the new one, or have replaced it too
+    making?.made(true);
+    replacing?.made();
+    return this._edgeServices[0] ?? es;
   }
 
   /** the interval polling uses, which must have been given (in code or the environment) and be valid */

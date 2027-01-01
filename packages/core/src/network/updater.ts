@@ -2,7 +2,7 @@ import { fhLog } from "../feature_hub_config";
 import type { FeatureStateUpdate } from "../models";
 import type { FetchRequestOptions } from "./common";
 import type { RestOptions } from "./polling_sdk";
-import { connectionFailure } from "./request_url";
+import { connectionFailure, parseUrl } from "./request_url";
 import type { FeatureUpdatePostManager } from "./test_sdk";
 
 export class FeaturePostUpdater implements FeatureUpdatePostManager {
@@ -10,7 +10,7 @@ export class FeaturePostUpdater implements FeatureUpdatePostManager {
     const options = opt || {};
     let loc: URL;
     try {
-      loc = new URL(url);
+      loc = parseUrl(url);
     } catch (e) {
       return Promise.reject(connectionFailure(url, e));
     }

@@ -27,6 +27,12 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   contextChanged?(header: string): Promise<void>;
 
   /**
+   * The connection there is now has brought a full set for the current context: neither a store nor a connection it
+   * replaced counts
+   */
+  readonly contextAnswered?: boolean;
+
+  /**
    * For your own edge service, when it is sent the context (a server-evaluated key): take one receiver for each
    * request or connection as you start it, with the header contextChange was given, and notify through it. An answer
    * for a previous context, features and failure alike, is then ignored. Given to notify directly it would be taken for
@@ -35,11 +41,20 @@ export interface InternalFeatureRepository extends FeatureHubRepository {
   receiverForContext?(header: string): ContextReceiver;
 
   /**
-   * Called when a connection is made in place of a closed one. What the closed one brought and catch-and-release still
-   * holds back is dropped, as the new one brings every feature again
-   * (featurehub-protocol.yaml transport.replaced_connection).
+   * Called before any connection is made. A listener told of something it reports as it is being made can replace it at
+   * once: superseded() is called then, and what it reports from there on would undo the newer one's state, so it is
+   * ignored (featurehub-protocol.yaml repository.connection_events.superseded). made() is called when it has been made,
+   * or cannot be. If it is in use after all, being the same object as the newer one, what it reported counts.
    */
-  connectionReplaced?(): void;
+  makingConnection?(): { superseded(): void; made(inUse: boolean): void };
+
+  /**
+   * Called before a connection is made in place of a closed one, as it can report to the repository while it is being
+   * made. The listeners are told once made() is called, and all is as it was if notMade() is. What the closed one brought and catch-and-release still
+   * holds back is dropped, as the new one brings every feature again, and that it stopped for good is forgotten: the
+   * features held are Stale until the new one brings its own (featurehub-protocol.yaml transport.replaced_connection).
+   */
+  replacingConnection?(): { made(): void; notMade(): void };
 
   /**
    * The source of the shared store that supplies every feature in read-only mode: its full sets replace what is held,

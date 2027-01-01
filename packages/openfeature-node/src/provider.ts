@@ -91,6 +91,8 @@ export class FeatureHubProvider
 
   /** the last of the resolutions waiting to use the one active context (server-evaluated keys) */
   private turns: Promise<unknown> = Promise.resolve();
+  /** how many are waiting */
+  private waiting = 0;
 
   /**
    * Settings not given in code come from the environment, setting by setting (featurehub-protocol.yaml
@@ -236,9 +238,28 @@ export class FeatureHubProvider
         }
       }
     }
-    return this.resolveAsync(flagKey, kind, defaultValue, logger, () =>
-      this.evaluate(flagKey, context),
+    return this.resolveAsync(
+      flagKey,
+      kind,
+      defaultValue,
+      logger,
+      () => this.evaluate(flagKey, context),
+      this.changesContext(context),
     );
+  }
+
+  /**
+   * The resolution changes the context, or comes after one that is doing so, and waits for the new one's features
+   * though there have been none for any yet (featurehub-protocol.yaml single_context.asynchronous_resolution). With
+   * neither, it does not wait: FeatureHub may be down, and that would hold up every flag.
+   */
+  private changesContext(context: EvaluationContext): boolean {
+    if (this.clientEval || !this.config || !this.started || this.stopped) return false;
+    try {
+      return this.waiting > 0 || this.usableSignature(context) !== this.activeSignature;
+    } catch {
+      return false; // it cannot be asked for
+    }
   }
 
   /**
@@ -275,6 +296,7 @@ export class FeatureHubProvider
       return this.capture(flagKey);
     });
     this.turns = turn.catch(() => {});
+    this.waiting++;
 
     try {
       let evaluation: FeatureEvaluation | undefined;
@@ -288,6 +310,7 @@ export class FeatureHubProvider
       return evaluation;
     } finally {
       finished = true;
+      this.waiting--;
     }
   }
 

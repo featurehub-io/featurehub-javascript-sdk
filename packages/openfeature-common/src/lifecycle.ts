@@ -199,12 +199,17 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   /** the application's context is one FeatureHub cannot represent, which is an error until it gives another */
   protected contextInvalid = false;
   /** FeatureHub has sent a full set for the context: a store's features may be out of date from then on */
-  private sourceAnswered = false;
+  protected sourceAnswered = false;
 
-  private started = false;
-  /** the connection has stopped for good (connection failed, or environment stale) */
-  protected stopped = false;
+  protected started = false;
+  /** the connection there is has stopped for good (connection failed, or environment stale); another may replace it */
+  protected get stopped(): boolean {
+    return this.config?.connectionFailed === true || this.config?.environmentStale === true;
+  }
+
   private staleEmitted = false;
+  /** it has said that its rejected connection was replaced, and not yet that it is READY */
+  private recovering = false;
   private lastReadiness: Readyness = Readyness.NotReady;
   /** key → the feature last seen, so polls that change nothing stay silent. */
   private seenFeatures = new Map<string, FeatureState>();
@@ -372,7 +377,7 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     const readiness = this.requestFailed
       ? cfg.readiness
       : await this.waitAskingAgain(cfg, waitMs, true);
-    const stopped = this.stopped || cfg.connectionFailed === true || cfg.environmentStale === true;
+    const stopped = cfg.connectionFailed === true || cfg.environmentStale === true;
 
     if (readiness === Readyness.Failed) {
       // nothing will make it ready: stop the connection rather than retry it for good
@@ -396,7 +401,6 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     this.started = true;
 
     if (stopped) {
-      this.stopped = true;
       // after the SDK's own READY, which it emits once initialize has resolved
       this.emitStaleLater(cfg, false);
     }
@@ -441,17 +445,25 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     cfg: FeatureHubConfig,
     context: EvaluationContext | undefined,
   ): Promise<unknown> {
-    const record = toContextRecord(context);
     this.activeSignature = contextSignature(context);
     this.contextChangedAt = Date.now();
     this.contextTimedOut = false;
 
+    return this.describeContext(cfg, context).build();
+  }
+
+  /** Gives the one context these attributes, without asking FeatureHub: the next connection's first request has them */
+  protected describeContext(
+    cfg: FeatureHubConfig,
+    context: EvaluationContext | undefined,
+  ): ClientContext {
+    const record = toContextRecord(context); // it throws for one that cannot be used
     const ctx = (this.sharedContext ??= cfg.context({}));
     // the SDK's attributes setter merges into the attributes there are, and clear() leaves the user key
     ctx.userKey(undefined);
     ctx.clear();
     ctx.attributes = record;
-    return ctx.build();
+    return ctx;
   }
 
   /**
@@ -620,8 +632,8 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     // a provider initialised again starts afresh, with the new config's readiness and features
     this.ready = false;
     this.started = false;
-    this.stopped = false;
     this.staleEmitted = false;
+    this.recovering = false;
     this.lastReadiness = Readyness.NotReady;
     this.seenFeatures.clear();
     this.seenSignature = undefined;
@@ -665,15 +677,20 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
     }
   }
 
-  /** Asynchronous resolution helper (node providers). */
+  /**
+   * Asynchronous resolution helper (node providers).
+   *
+   * @param beforeFeatures - the flag can be taken though no features have come yet, as it waits for them
+   */
   protected async resolveAsync(
     flagKey: string,
     kind: FeatureKind,
     defaultValue: unknown,
     logger: Logger | undefined,
     take: () => FeatureEvaluation | Promise<FeatureEvaluation>,
+    beforeFeatures = false,
   ): Promise<ResolutionDetails<unknown>> {
-    if (!this.ready || !this.config) {
+    if ((!this.ready && !beforeFeatures) || !this.config) {
       this.refreshUntilReady();
       return notReadyResolution(defaultValue);
     }
@@ -701,10 +718,13 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
   }
 
   private onReadiness(readiness: Readyness): void {
-    if (readiness === this.lastReadiness) {
+    // with catch-and-release on, readiness listeners are not told of the Stale before this Ready
+    const recovered = readiness === Readyness.Ready && this.staleEmitted;
+    if (readiness === this.lastReadiness && !recovered) {
       return;
     }
     const wasReady = this.ready;
+    const wasRejected = this.lastReadiness === Readyness.Failed;
     this.lastReadiness = readiness;
 
     switch (readiness) {
@@ -713,14 +733,22 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         // a full set, which is the active context's: the SDK discards one for an earlier context
         this.heldSignature = this.activeSignature;
         // a recovery from no features; not the end of a context change (Stale -> Ready), which kept resolving
-        if (this.started && !wasReady && !this.contextInvalid) {
+        // or from a connection that had stopped for good, now that another has brought features
+        if (
+          this.started &&
+          (!wasReady || this.staleEmitted || this.recovering) &&
+          !this.contextInvalid
+        ) {
           this.eventSink.emit(PROVIDER_READY, { message: "FeatureHub repository is ready" });
         }
+        this.staleEmitted = false;
+        this.recovering = false;
         break;
       case Readyness.Stale:
         // the features are still held and resolved: a context change in progress (no event), or a connection
         // that stopped for good (STALE, from its own event)
         this.ready = wasReady || this.started;
+        if (wasRejected) this.reportReplaced(); // a store has brought features
         break;
       case Readyness.Failed:
         this.ready = false;
@@ -732,13 +760,26 @@ export abstract class FeatureHubProviderCore<TOptions extends BaseProviderOption
         }
         break;
       default:
-        // NotReady: the features were cleared
+        // NotReady: the features were cleared, or a new connection has replaced a rejected one
         this.ready = false;
+        if (wasRejected) this.reportReplaced();
     }
   }
 
+  /**
+   * No longer fatal: OpenFeature gives a fatal provider no reads, and with passive polling only a read asks FeatureHub
+   * again if the new connection's first request fails.
+   */
+  private reportReplaced(): void {
+    if (!this.started) return;
+    this.recovering = true;
+    this.eventSink.emit(PROVIDER_ERROR, {
+      message: "The connection FeatureHub rejected has been replaced: waiting for features",
+      errorCode: ErrorCode.GENERAL,
+    });
+  }
+
   private onConnectionStopped(): void {
-    this.stopped = true;
     if (this.started) {
       this.emitStale();
     }
